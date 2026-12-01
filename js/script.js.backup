@@ -14,6 +14,70 @@ const EXTRA_KM_PRICE = 8; // Tarifa por km
 const DELIVERY_RATE_PER_KM = 8; // $8 por KM (legacy)
 // Requerimiento: variable explícita para el cobro por KM
 const COSTO_POR_KM = 8;
+
+// --- DETALLE PARA COCINA ---
+// Convierte un producto del carrito en una estructura ordenada que Control de envíos
+// muestra tal cual (sin tener que adivinar a partir de un texto plano).
+// Forma: { parts: [{ icon, title, lines: [{ k, t }] }], includes: [..], sauce, note }
+// k: 'extra' | 'fries' | 'rings' | 'side' | 'sauce' | 'portion' | 'note'
+function buildKitchenDetail(item) {
+    const clean = (v) => String(v == null ? '' : v).replace(/<[^>]*>/g, '').trim();
+    const extrasLines = (list) => (Array.isArray(list) ? list : [])
+        .map((e) => ({ k: 'side', t: `${Number(e && e.quantity) || 1}x ${clean(e && e.name)}` }))
+        .filter((l) => l.t.length > 3);
+    const partFrom = (icon, title, src) => {
+        const lines = [];
+        const custom = (Array.isArray(src && src.customizations) ? src.customizations : [])
+            .map((c) => clean(c && c.name)).filter(Boolean);
+        custom.forEach((n) => {
+            if (/^Porci[oó]n\s*:/i.test(n)) lines.push({ k: 'portion', t: n });
+            else if (/^Papas\s*:/i.test(n)) lines.push({ k: 'fries', t: n });
+            else if (/^Salsas?\s*:/i.test(n)) lines.push({ k: 'sauce', t: n });
+            else lines.push({ k: 'extra', t: `+ ${n}` });
+        });
+        if (src && src.fries && src.fries.type) lines.push({ k: 'fries', t: `Papas ${clean(src.fries.type)} (complemento)` });
+        if (src && !src.fries && src.freeFriesIncluded && src.freeFriesIncluded.name) {
+            lines.push({ k: 'fries', t: `${clean(src.freeFriesIncluded.name)} (GRATIS por promo)` });
+        }
+        if (src && src.onionRings) lines.push({ k: 'rings', t: 'Aros de cebolla (5 pz)' });
+        lines.push(...extrasLines(src && src.menuExtras));
+        if (src && src.specifications) lines.push({ k: 'note', t: clean(src.specifications) });
+        return { icon, title: clean(title), lines };
+    };
+
+    try {
+        if (item && item.isCombo) {
+            const parts = [];
+            const choices = Array.isArray(item.choices) ? item.choices : [];
+            choices.forEach((ch, i) => {
+                const name = (ch && ch.burger && ch.burger.name) || 'Hamburguesa';
+                parts.push(partFrom('🍔', choices.length > 1 ? `Hamburguesa ${i + 1}: ${name}` : name, ch));
+            });
+            const hotdogs = Array.isArray(item.hotdogs) ? item.hotdogs : [];
+            hotdogs.forEach((hd, i) => {
+                const name = (hd && hd.hotdog && hd.hotdog.name) || (hd && hd.name) || 'Hot Dog';
+                parts.push(partFrom('🌭', hotdogs.length > 1 ? `Hot Dog ${i + 1}: ${name}` : name, hd));
+            });
+            const includes = [];
+            if (item.includedFries && item.includedFries.type) {
+                includes.push(`Papas ${clean(item.includedFries.type)} ${clean(item.includedFries.size || '')}`.trim());
+            }
+            const comboId = Number(item.baseItem && item.baseItem.id);
+            if (comboId === 14) includes.push('Aros de cebolla medianos', 'Coca-Cola 3L');
+            else if (comboId === 6) includes.push('Aros de cebolla (7 pz)');
+            else if (comboId === 7) includes.push('Aros de cebolla medianos');
+            const sauce = item.boneles && typeof item.boneles.sauce === 'string' ? clean(item.boneles.sauce) : '';
+            return { parts, includes, sauce: sauce || null, note: clean(item.specifications) || null };
+        }
+        const main = partFrom(/hot\s*dog/i.test(String(item && item.baseItem && item.baseItem.name)) ? '🌭' : '🍽️',
+            (item && item.baseItem && item.baseItem.name) || 'Producto', item);
+        return { parts: [main], includes: [], sauce: null, note: null };
+    } catch (e) {
+        console.warn('No se pudo armar el detalle de cocina:', e);
+        return null;
+    }
+}
+window.buildKitchenDetail = buildKitchenDetail;
 const MAX_DELIVERY_DISTANCE = 12; // Distancia máxima de entrega en km
 // Ubicación exacta del local (SR & SRA BURGER): Coahuila #36, Col. 10 de Mayo, Minatitlán, Veracruz
 // Coordenadas proporcionadas por el dueño
@@ -51,24 +115,45 @@ function calculateDistance(lat1, lng1, lat2, lng2) {
     return R * c;
 }
 
+// ── Tarifa de envío por distancia (oct 2026) ──
+// Menos de 1 km: gratis · 1 a 2 km: $20 · 2 a 3 km: $40 ·
+// más de 3 km: $40 + $7.50 por km extra (km redondeados al entero más cercano; total redondeado
+// al peso de arriba para no cobrar centavos) · máximo 12 km.
+const DELIVERY_TIERS_TEXT = 'Gratis a menos de 1 km · $20 de 1 a 2 km · $40 de 2 a 3 km · desde 3 km: $40 + $7.50 por km extra (máx. 12 km)';
+function srDeliveryFee(km) {
+    if (typeof km !== 'number' || !isFinite(km)) return null;
+    if (km < 0) km = 0;
+    if (km > MAX_DELIVERY_DISTANCE) return null;
+    if (km < 1) return 0;
+    if (km < 2) return 20;
+    if (km <= 3) return 40;
+    return Math.ceil(40 + 7.5 * Math.max(0, Math.round(km) - 3));
+}
+// Texto corto que explica de dónde sale el costo (para el checkout)
+function srDeliveryFeeLabel(km) {
+    const fee = srDeliveryFee(km);
+    if (fee === null) return 'Fuera de cobertura';
+    if (fee === 0) return 'Gratis (menos de 1 km)';
+    if (km < 2) return '$20 (1 a 2 km)';
+    const extra = Math.max(0, Math.round(km) - 3);
+    if (km <= 3 || extra === 0) return '$40 (2 a 3 km)';
+    return `$${fee} ($40 + ${extra} km extra × $7.50)`;
+}
+window.srDeliveryFee = srDeliveryFee;
+window.srDeliveryFeeLabel = srDeliveryFeeLabel;
+
 function calculateDeliveryPrice(distance) {
-    if (typeof distance !== 'number' || !isFinite(distance)) return null;
-    if (distance <= 0) return 0;
-    if (distance <= MAX_DELIVERY_DISTANCE) {
-        const kmToCharge = Math.max(1, Math.round(distance));
-        return kmToCharge * COSTO_POR_KM;
-    }
-    return null;
+    return srDeliveryFee(distance);
 }
 
 function getDeliveryZone(distance) {
     const price = calculateDeliveryPrice(distance);
     if (price !== null) {
         return {
-            zone: `Envío a $${COSTO_POR_KM}/km`,
+            zone: 'Envío a domicilio',
             price: price,
             color: 'green',
-            description: `Tarifa: $${COSTO_POR_KM} por KM (redondeo al entero más cercano)`
+            description: DELIVERY_TIERS_TEXT
         };
     }
     return {
@@ -89,7 +174,10 @@ document.addEventListener('DOMContentLoaded', () => {
             setTimeout(waitForFirebase, 100);
         }
     };
-    waitForFirebase();
+    // Arrancar en el siguiente ciclo: si Firebase ya estaba listo, la llamada síncrona corría
+    // antes de declarar hiddenProductsFromFirebase, priceOverridesFromFirebase, etc. (más abajo)
+    // y fallaba con "Cannot access ... before initialization", sin aplicar la config del admin.
+    setTimeout(waitForFirebase, 0);
 
     // Initialize Firebase-dependent features
     async function initializeFirebaseFeatures() {
@@ -195,9 +283,9 @@ document.addEventListener('DOMContentLoaded', () => {
                         <br>
                         Lunes descansamos
                         <br>
-                        Entre semana (martes a viernes): 6 PM a 10 PM
+                        Martes a viernes: 6:00 PM a 9:50 PM
                         <br>
-                        Fines de semana (sábado y domingo): 4 PM a 10 PM
+                        Sábado y domingo: 4:00 PM a 9:50 PM
                     </p>
                 </div>
                 <button onclick="window.location.reload()" 
@@ -458,16 +546,45 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // Aplica los precios del admin. Se guarda el precio base de cada producto para que,
+    // si en el admin se quita un precio ("Reset"), la página vuelva al precio normal.
     function applyPriceOverrides(overrides) {
+        overrides = overrides || {};
         for (const category in menuData) {
             menuData[category] = menuData[category].map(item => {
-                const override = overrides[item.id];
-                if (!override) return item;
                 const newItem = { ...item };
-                if (override.price != null) newItem.price = override.price;
-                if (override.originalPrice != null) newItem.originalPrice = override.originalPrice;
+                if (newItem.__basePrice === undefined) {
+                    newItem.__basePrice = item.price;
+                    newItem.__baseOriginalPrice = item.originalPrice;
+                }
+                const override = overrides[item.id];
+                newItem.price = (override && override.price != null) ? Number(override.price) : newItem.__basePrice;
+                const orig = (override && override.originalPrice != null) ? Number(override.originalPrice) : newItem.__baseOriginalPrice;
+                if (orig != null) newItem.originalPrice = orig; else delete newItem.originalPrice;
                 return newItem;
             });
+        }
+    }
+
+    // Mantiene el carrito con los precios vigentes del admin: si cambió el precio base de un
+    // producto, se ajusta conservando lo que el cliente agregó (extras, papas, etc.).
+    function syncCartPricesWithMenu() {
+        if (!Array.isArray(cart) || !cart.length) return;
+        let changed = false;
+        cart.forEach((ci) => {
+            if (!ci || !ci.baseItem || ci.baseItem.id == null) return;
+            const found = findItemByIdWithCategory(ci.baseItem.id);
+            if (!found || !found.item) return;
+            const current = applyDailyPromotion(found.item, found.category);
+            const oldBase = Number(ci.baseItem.price);
+            const newBase = Number(current.price);
+            if (!Number.isFinite(oldBase) || !Number.isFinite(newBase) || oldBase === newBase) return;
+            ci.price = Math.max(0, Number(ci.price || 0) - oldBase + newBase);
+            ci.baseItem = { ...ci.baseItem, price: newBase, originalPrice: current.originalPrice };
+            changed = true;
+        });
+        if (changed) {
+            try { updateCart(); } catch (_) {}
         }
     }
     
@@ -842,11 +959,17 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // Productos viejos que siguen en menuData pero ya NO existen en el admin (js/admin.js):
+    // no se pueden editar ni ocultar desde ahí y mostraban precios viejos. Sus equivalentes
+    // del admin son las "Extragrandes" (38, 39, 40) y Aros 16 pz (41).
+    const RETIRED_PRODUCT_IDS = new Set([16, 18, 20, 29]);
+
     function getEligibleCategoryItems(category) {
         const src = Array.isArray(menuData[category]) ? menuData[category] : [];
         const out = [];
         src.forEach((originalItem) => {
             if (!originalItem || originalItem.hidden) return;
+            if (RETIRED_PRODUCT_IDS.has(Number(originalItem.id))) return;
             if (isProductHidden(originalItem.id)) return;
             out.push(originalItem);
         });
@@ -1121,9 +1244,9 @@ document.addEventListener('DOMContentLoaded', () => {
     function addSmartRecommendations(addedItemId) {
         const recommendations = {
             1: [8, 21], // Clásica -> Papas Gajo + Coca Cola
-            2: [16, 22], // BBQ -> Papas Gajo Grandes + Coca Cola 1.75L
+            2: [38, 22], // BBQ -> Papas Gajo Extragrandes + Coca Cola 1.75L
             11: [8, 21], // Alohawai -> Papas Gajo + Coca Cola
-            12: [16, 23], // CheesseTorra -> Papas Gajo Grandes + Coca Cola 3L
+            12: [38, 23], // CheesseTorra -> Papas Gajo Extragrandes + Coca Cola 3L
         };
         
         const recommended = recommendations[addedItemId];
@@ -1234,9 +1357,9 @@ document.addEventListener('DOMContentLoaded', () => {
         ],
         "Extras": [
             { id: 8, name: "Papas Gajo Medianas", price: 60, description: "🍟 Papas gajo doradas y crujientes por fuera, suaves por dentro, sazonadas con nuestra mezcla especial de especias.", image: "" },
-            { id: 16, name: "Papas Gajo Grandes", price: 120, description: "🍟 Porción generosa de nuestras famosas papas gajo, perfectas para compartir. ¡Irresistiblemente adictivas!", image: "" },
+            { id: 16, name: "Papas Gajo Grandes", price: 120, description: "🍟 Porción generosa de nuestras famosas papas gajo, perfectas para compartir. ¡Irresistiblemente adictivas!", image: "/img/productos/Gajo.webp" },
             { id: 28, name: "Papas Francesas Medianas", price: 60, description: "🍟 Papas francesas clásicas, doradas y crujientes, cortadas en bastones perfectos. ¡El acompañamiento tradicional que nunca pasa de moda!", image: "" },
-            { id: 29, name: "Papas Francesas Grandes", price: 120, description: "🍟 Porción grande de nuestras deliciosas papas francesas, cortadas al estilo tradicional y fritas hasta el punto perfecto.", image: "" },
+            { id: 29, name: "Papas Francesas Grandes", price: 120, description: "🍟 Porción grande de nuestras deliciosas papas francesas, cortadas al estilo tradicional y fritas hasta el punto perfecto.", image: "/img/productos/Francesas.webp" },
             { id: 17, name: "Salchipapas Medianas", price: 80, description: "🌭🍟 La combinación perfecta: papas doradas con trozos jugosos de salchicha premium. ¡Un clásico que nunca falla!", image: "https://i.imgur.com/YgEDfx3.jpeg" },
             { id: 18, name: "Salchipapas Grandes", price: 120, description: "🌭🍟 Porción familiar de salchipapas con salchicha premium y papas doradas. ¡Para los que aman los sabores intensos!", image: "https://i.imgur.com/YgEDfx3.jpeg" },
             { id: 19, name: "Aros de Cebolla (8 pz)", price: 45, description: "🧅 Aros de cebolla empanizados y fritos hasta la perfección, crujientes por fuera y tiernos por dentro.", image: "https://i.imgur.com/rK8wjox.jpeg" },
@@ -1266,7 +1389,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 : '';
             if (origin && origin !== 'null') return origin.replace(/\/$/, '');
         } catch (_) {}
-        return 'http://localhost:3000';
+        return 'http://localhost:3010';
     })();
     const API_BASES = (() => {
         const list = [];
@@ -1277,7 +1400,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 : '';
             if (origin && origin !== 'null') list.push(origin.replace(/\/$/, ''));
         } catch (_) {}
-        list.push('http://localhost:3000');
+        list.push('http://localhost:3010');
         return Array.from(new Set(list));
     })();
 
@@ -1586,8 +1709,15 @@ document.addEventListener('DOMContentLoaded', () => {
             type: 'free_fries',
             description: 'PAPAS GRATIS CON HAMBURGUESA O HOTDOG',
             categories: ['Hamburguesas', 'Hot Dogs']
+        },
+        5: { // Viernes - Carne Suprema: Doble Carne por +$10 (antes +$30)
+            type: 'meat_supreme',
+            description: 'DOBLE CARNE POR SOLO +$10',
+            categories: ['Hamburguesas']
         }
     };
+    // Exponer para la sección de ofertas (js/sr-ofertas.js)
+    window.SR_DAILY_PROMOTIONS = dailyPromotions;
 
     // Función para obtener el día actual y aplicar promociones
     function getCurrentDayPromotion() {
@@ -1832,6 +1962,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return { distanceKm, durationMin: null, source: 'haversine' };
     }
 
+    window.srGetEtaText = (...args) => getEtaText(...args);
     function getEtaText(distanceKm, durationMin) {
         if (typeof durationMin === 'number' && isFinite(durationMin) && durationMin > 0) {
             return `~${durationMin} min`;
@@ -1841,14 +1972,7 @@ document.addEventListener('DOMContentLoaded', () => {
     
     // Función para calcular el precio de envío basado en la distancia
     function calculateDeliveryPrice(distance) {
-        if (typeof distance !== 'number' || !isFinite(distance)) return null;
-        if (distance <= 0) return 0;
-        if (distance <= MAX_DELIVERY_DISTANCE) {
-            // Redondeo al entero más cercano: <0.5 baja, >=0.5 sube
-            const kmToCharge = Math.max(1, Math.round(distance));
-            return kmToCharge * COSTO_POR_KM;
-        }
-        return null; // Fuera del rango de entrega
+        return srDeliveryFee(distance); // tarifa por tramos (ver srDeliveryFee arriba)
     }
     
     // Función para obtener la zona de entrega y precio
@@ -1856,10 +1980,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const price = calculateDeliveryPrice(distance);
         if (price !== null) {
             return {
-                zone: `Envío a $${COSTO_POR_KM}/km`,
+                zone: 'Envío a domicilio',
                 price: price,
                 color: 'green',
-                description: `Tarifa: $${COSTO_POR_KM} por KM (redondeo al entero más cercano)`
+                description: DELIVERY_TIERS_TEXT
             };
         }
         return {
@@ -1919,14 +2043,14 @@ document.addEventListener('DOMContentLoaded', () => {
         return /boneles\s*burger|bonelesburger|boneless\s*burger/i.test(n);
     }
     // Salsas disponibles para hamburguesa con boneles (mismas que Boneles piezas)
-    const BURGER_BONELES_SAUCES = ['NATURAL', 'BBQ DULCE', 'BBQ PICANTE', 'PARMESANO RANCH'];
+    const BURGER_BONELES_SAUCES = ['NATURAL', 'BBQ DULCE', 'BBQ PICANTE', 'PARMESANO RANCH', 'MANGO HABANERO'];
 
     // Modal de salsa para hamburguesas de boneles NO customizables
     function openBurgerBonelesSauceModal(itemId, buttonEl) {
         const found = findItemByIdWithCategory(itemId);
         if (!found || !found.item) { addToCart(itemId); return; }
         const item = found.item;
-        const SAUCES = ['NATURAL', 'BBQ DULCE', 'BBQ PICANTE', 'PARMESANO RANCH'];
+        const SAUCES = ['NATURAL', 'BBQ DULCE', 'BBQ PICANTE', 'PARMESANO RANCH', 'MANGO HABANERO'];
 
         const modal = document.createElement('div');
         modal.className = 'fixed inset-0 bg-black/70 z-[200] flex items-center justify-center p-4';
@@ -2019,7 +2143,7 @@ document.addEventListener('DOMContentLoaded', () => {
             { grams: 1000, label: '1000 Gramos', price: 480 }
         ];
         const friesOptions = ['Gajo', 'Francesas'];
-        const sauceOptions = ['BBQ DULCE', 'BBQ PICANTE', 'RANCH PARMESANO'];
+        const sauceOptions = ['BBQ DULCE', 'BBQ PICANTE', 'RANCH PARMESANO', 'MANGO HABANERO'];
 
         let selectedGrams = 250;
         let selectedFries = friesOptions[0];
@@ -2087,7 +2211,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                     <div>
                         <div class="font-bold text-gray-800 mb-2">Tipo de salsa</div>
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div class="grid grid-cols-2 gap-2">
                             ${sauceOptions.map((opt, idx) => {
                                 const checked = idx === 0 ? 'checked' : '';
                                 return `
@@ -2230,7 +2354,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     startCartAbandonmentTimer();
                 }, 200);
                 
-            }, 800); // Longer loading time for better visual feedback
+            }, 150); // Respuesta rápida al agregar (antes 800ms de espera artificial)
         }
     }
     
@@ -2721,7 +2845,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const id = img.getAttribute('data-item-id');
             const item = findItemById(id);
             if (item) {
-                overlay.show(item);
+                overlay.show({ ...item, image: img.getAttribute('src') || item.image });
             }
         });
     }
@@ -2778,7 +2902,21 @@ document.addEventListener('DOMContentLoaded', () => {
                 'Bebidas': 'Refrescos helados para completar tu experiencia'
             };
             
-            categoryDiv.innerHTML = `
+            const publicMenu = !manualFastModeGlobal;
+            if (publicMenu) {
+                const count = getEligibleCategoryItems(category).filter(it => it && !it.hidden).length;
+                categoryDiv.id = 'cat-' + String(category).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-');
+                categoryDiv.innerHTML = `
+                <div class="sr-cat-header">
+                    <span class="sr-cat-icon" aria-hidden="true">${categoryIcons[category] || '🍽️'}</span>
+                    <div class="min-w-0">
+                        <h3 class="sr-cat-title">${category}</h3>
+                        <p class="sr-cat-desc">${categoryDescriptions[category] || ''}</p>
+                    </div>
+                    <span class="sr-cat-count">${count} ${count === 1 ? 'opción' : 'opciones'}</span>
+                </div>
+            `;
+            } else categoryDiv.innerHTML = `
                 <div class="text-center mb-4 sm:mb-6 category-header-mobile">
                     <div data-category-header="${category}" class="inline-flex items-center space-x-2 sm:space-x-3 bg-gradient-to-r from-yellow-100 to-orange-100 px-4 sm:px-6 py-2 sm:py-3 rounded-full mb-2 sm:mb-3 cursor-pointer select-none">
                         <span class="text-2xl sm:text-3xl">${categoryIcons[category] || '🍽️'}</span>
@@ -2791,7 +2929,9 @@ document.addEventListener('DOMContentLoaded', () => {
             
             const grid = document.createElement('div');
             // Pedido manual (modo rápido): cuadrícula estilo POS
-            if (manualFastModeGlobal) {
+            if (publicMenu) {
+                grid.className = 'sr-menu-grid';
+            } else if (manualFastModeGlobal) {
                 grid.className = isMobile ? 'menu-grid-pos container-mobile' : 'menu-grid-pos';
             } else {
                 // Carrusel horizontal: mismo layout base, ajustado por CSS
@@ -2801,15 +2941,15 @@ document.addEventListener('DOMContentLoaded', () => {
                     grid.className = 'menu-grid menu-grid-horizontal';
                 }
             }
-            // Inicialmente oculto: se mostrará al hacer clic en el encabezado de la categoría
-            grid.classList.add('hidden');
+            // Pedido manual: inicialmente oculto (acordeón). Página pública: siempre visible.
+            if (!publicMenu) grid.classList.add('hidden');
 
             // Build eligible list first (so carousel can loop cleanly)
             const eligibleItems = getEligibleCategoryItems(category);
 
             // Wrap grid and arrows in a shared shell (solo si NO es modo POS)
             let carouselShell = null;
-            if (!manualFastModeGlobal) {
+            if (!manualFastModeGlobal && !publicMenu) {
                 carouselShell = document.createElement('div');
                 carouselShell.className = 'category-carousel-shell relative';
 
@@ -2942,8 +3082,54 @@ document.addEventListener('DOMContentLoaded', () => {
                 // Create different card layouts for mobile vs desktop
                 let cardHtml;
 
-                // MODO RÁPIDO (pedido manual): tarjetas sin fotos ni descripción para cargar más rápido
-                if (manualFastMode) {
+                // PÁGINA PÚBLICA: una sola tarjeta responsiva (fila en móvil, tarjeta en escritorio)
+                if (publicMenu) {
+                    const safeName = stripHtml(item.name).replace(/"/g, '&quot;');
+                    const btnClass = buttonType === 'combo' ? 'choose-combo-btn' : (buttonType === 'customize' ? 'customize-btn' : 'add-to-cart-btn');
+                    const btnLabel = buttonType === 'combo' ? 'Armar' : 'Agregar';
+                    const isPopular = [1, 2, 6, 15].includes(item.id);
+                    // Boneles (piezas): foto recortada (sin fondo) con papas y aviso de que las incluyen
+                    const isBonelesPieces = String(category).trim().toLowerCase() === 'boneles';
+                    const cardImage = (isBonelesPieces && (!item.image || /\/Boneles\.(webp|png)/i.test(item.image)))
+                        ? '/img/productos/Boneles-sinfondo.webp'
+                        : item.image;
+                    let oldPrice = '';
+                    let savingsTag = '';
+                    if (item.isCombo) {
+                        const realPrice = calculateComboRealPrice(item);
+                        if (realPrice > item.price) {
+                            oldPrice = `<s class="sr-card-old">$${realPrice.toFixed(0)}</s>`;
+                            savingsTag = `<span class="sr-tag sr-tag-save">Ahorras $${(realPrice - item.price).toFixed(0)}</span>`;
+                        }
+                    } else if (item.originalPrice && item.originalPrice > item.price) {
+                        oldPrice = `<s class="sr-card-old">$${item.originalPrice.toFixed(0)}</s>`;
+                        savingsTag = `<span class="sr-tag sr-tag-save">-$${(item.originalPrice - item.price).toFixed(0)}</span>`;
+                    }
+                    const tags = [
+                        item.hasPromotion ? `<span class="sr-tag sr-tag-promo">🔥 ${stripHtml(item.promotionText) || 'Oferta de hoy'}</span>` : '',
+                        isBonelesPieces ? '<span class="sr-tag sr-tag-fries">🍟 Incluyen PAPAS</span>' : '',
+                        isPopular ? '<span class="sr-tag sr-tag-pop">★ Favorito</span>' : '',
+                        savingsTag,
+                    ].filter(Boolean).join('');
+                    cardHtml = `
+                        <article class="sr-card menu-card" data-item-id="${item.id}" style="--i:${index}">
+                            <div class="sr-card-media${cardImage ? ' sr-skeleton' : ''}">
+                                ${cardImage ? `<img src="${cardImage}" alt="${safeName}" class="sr-img-init" data-sr-img="1" data-item-id="${item.id}" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" onerror="this.onerror=null;this.style.display='none';">` : '<span class="sr-card-noimg" aria-hidden="true">🍔</span>'}
+                            </div>
+                            <div class="sr-card-body">
+                                ${tags ? `<div class="sr-card-tags">${tags}</div>` : ''}
+                                <h4 class="sr-card-title">${item.name}</h4>
+                                ${plainDesc ? `<p class="sr-card-desc">${plainDesc}</p>` : ''}
+                                <div class="sr-card-foot">
+                                    <div class="sr-card-price"><b>$${item.price.toFixed(0)}</b>${oldPrice}</div>
+                                    <button type="button" data-id="${item.id}" class="${btnClass} sr-card-add" aria-label="${btnLabel} ${safeName}">
+                                        <i class="fas fa-plus" aria-hidden="true"></i><span>${btnLabel}</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </article>
+                    `;
+                } else if (manualFastMode) {
                     const priceQuick = `$${item.price.toFixed(0)}`;
                     cardHtml = `
                         <div class="menu-card-mobile sr-pos-card" data-item-id="${item.id}">
@@ -3073,6 +3259,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         
         console.log('✅ Menú renderizado correctamente con', Object.keys(menuData).length, 'categorías');
+        try { syncCartPricesWithMenu(); } catch (_) {}
         
     // Initialize enhancements after rendering
         setTimeout(() => {
@@ -3310,7 +3497,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }, { once: false });
             
         } else {
-            console.error('❌ ERROR: No se encontró el botón show-menu-btn');
+            // Sin botón "Mostrar menú": el menú público ya se muestra abierto
         }
         
         // Toggle categories (accordion-like): show products only when clicking category title
@@ -3592,15 +3779,12 @@ document.addEventListener('DOMContentLoaded', () => {
         closeCustomModalBtn.addEventListener('click', closeCustomizationModal);
         
         // Event listeners para modal de promociones
-        promotionsBtn.addEventListener('click', () => {
-            promotionsModal.classList.remove('hidden');
-            promotionsModal.classList.add('flex');
-            // Inicializar las tabs móviles al abrir el modal
-            setTimeout(() => {
-                updateDailyPromotions(); // Actualizar promociones antes de mostrar
-                showMobilePromo('daily');
-            }, 100);
-        });
+        // Las ofertas ahora viven en la página (#ofertas, js/sr-ofertas.js): el botón lleva ahí
+        const scrollToOffers = () => {
+            const offers = document.getElementById('ofertas');
+            if (offers) offers.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        };
+        promotionsBtn.addEventListener('click', scrollToOffers);
         
         closePromotionsModalBtn.addEventListener('click', () => {
             promotionsModal.classList.add('hidden');
@@ -3644,15 +3828,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Botón de promociones en menú móvil
         mobilePromotionsBtn.addEventListener('click', () => {
             closeMobileMenu(); // Cerrar menú móvil primero
-            setTimeout(() => {
-                promotionsModal.classList.remove('hidden');
-                promotionsModal.classList.add('flex');
-                // Inicializar las tabs móviles al abrir el modal
-                setTimeout(() => {
-                    updateDailyPromotions(); // Actualizar promociones antes de mostrar
-                    showMobilePromo('daily');
-                }, 100);
-            }, 300); // Esperar a que se cierre el menú móvil
+            setTimeout(scrollToOffers, 300); // Esperar a que se cierre el menú móvil
         });
 
         // Cerrar menú móvil al hacer clic en enlaces de navegación
@@ -3934,7 +4110,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 if (e.target.value === 'delivery') {
                     locationSection.classList.remove('hidden');
-                    // El costo se toma desde direcciones guardadas (Mi cuenta)
+                    // El costo se toma de la dirección guardada (Mi cuenta) o de la del invitado
+                    try { if (window.srGuestAddress) window.srGuestAddress.reapply(); } catch (_) {}
                     updateCheckoutTotals();
                 } else {
                     locationSection.classList.add('hidden');
@@ -4126,16 +4303,13 @@ document.addEventListener('DOMContentLoaded', () => {
         // Confirmación de pedido: enviar a backend y mostrar confirmación
         sendWhatsappBtn.addEventListener('click', async () => {
             const isManualMode = (typeof window.__MANUAL_MODE !== 'undefined' && window.__MANUAL_MODE === true);
-            const sessionUid = getLoggedInClientUid();
-            if (!isManualMode && !sessionUid) {
-                try {
-                    showNotification('Debes iniciar sesión para finalizar tu compra. Te enviamos a Mi cuenta.', 'warning');
-                } catch (_) {
-                    alert('Debes iniciar sesión para finalizar tu compra.');
-                }
-                redirectToLoginForCheckout();
+            // Fuera de horario no se envían pedidos (doble seguro además del botón deshabilitado)
+            if (!isManualMode && window.srHorario && !window.srHorario.isOpen()) {
+                try { showNotification(`${window.srHorario.status().label}. Tu carrito se queda guardado.`, 'warning'); } catch (_) {}
                 return;
             }
+            // Sin cuenta también se puede pedir (invitado); con sesión el pedido se liga al cliente para sus puntos
+            const sessionUid = getLoggedInClientUid();
 
             // MODO MANUAL: no enviar/redirigir a WhatsApp; usar flujo local del pedido manual.
             if (isManualMode) {
@@ -4182,7 +4356,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     const addrOk = !!(userAddress && userAddress.formatted_address);
                     const priceOk = !!(userAddress && typeof userAddress.deliveryPrice === 'number' && isFinite(userAddress.deliveryPrice));
                     if (!selectedOk || !addrOk || !priceOk) {
-                        throw new Error('Por favor selecciona una dirección guardada (Mi cuenta)');
+                        throw new Error('Por favor elige tu dirección de entrega');
                     }
                 }
 
@@ -4337,7 +4511,8 @@ document.addEventListener('DOMContentLoaded', () => {
                             unitPrice: parseFloat(unitPrice.toFixed(2)),
                             price: parseFloat((unitPrice * item.quantity).toFixed(2)),
                             customizations: customizations || '',
-                            specifications: specificationsText || ''
+                            specifications: specificationsText || '',
+                            kitchen: buildKitchenDetail(item)
                         };
                 });
 
@@ -4363,8 +4538,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     notes += (notes ? ' | ' : '') + `Cupón: ${pricing.discountCode}`;
                 }
 
-                // Sesión requerida (excepto modo manual): asociar siempre el pedido al usuario autenticado
-                const clienteId = isManualMode ? (sessionUid || null) : sessionUid;
+                // Con sesión: asociar el pedido al cliente (puntos). Invitado: sin clienteId.
+                const clienteId = sessionUid || null;
 
                 const orderData = {
                     customer: { name: customerName, phone: customerPhone, address, coordinates: deliveryCoords },
@@ -4447,7 +4622,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         }
 
                         // Importante: si la página se abre como file://, las rutas relativas fallan.
-                        // Usar API_BASE (que cae a http://localhost:3000) mantiene el pago funcionando.
+                        // Usar API_BASE (que cae a http://localhost:3010) mantiene el pago funcionando.
                         const mpUrl = `${API_BASE}/api/mercadopago/create-preference`;
                         const mpRes = await fetch(mpUrl, {
                             method: 'POST',
@@ -5012,7 +5187,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         
         // Mostrar el precio total
-        customModalTotal.textContent = `${total.toFixed(0)}`;
+        customModalTotal.textContent = `$${total.toFixed(0)}`;
     }
 
     // Funciones para combos
@@ -5176,7 +5351,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Combo Boneles: selección de salsa
         if (isBonelesCombo) {
-            const sauceOptions = ['BBQ DULCE', 'BBQ PICANTE', 'RANCH PARMESANO'];
+            const sauceOptions = ['BBQ DULCE', 'BBQ PICANTE', 'RANCH PARMESANO', 'MANGO HABANERO'];
             const selectedSauce = (tempComboConfig.boneles && typeof tempComboConfig.boneles.sauce === 'string' && tempComboConfig.boneles.sauce.trim())
                 ? tempComboConfig.boneles.sauce.trim()
                 : 'BBQ DULCE';
@@ -5779,7 +5954,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const deliveryTypeElement = document.querySelector('input[name="delivery-type"]:checked');
         const paymentMethodElement = document.querySelector('input[name="payment"]:checked');
 
-        // Sesión requerida para finalizar
+        // La sesión ya no es obligatoria: el invitado escribe nombre, teléfono y dirección
         const isManualMode = (typeof window.__MANUAL_MODE !== 'undefined' && window.__MANUAL_MODE === true);
         const _getUid = (typeof getLoggedInClientUid === 'function') ? getLoggedInClientUid
                        : (typeof window !== 'undefined' && typeof window.getLoggedInClientUid === 'function' ? window.getLoggedInClientUid
@@ -5846,7 +6021,7 @@ document.addEventListener('DOMContentLoaded', () => {
         setInlineError(customerPhoneInput, phoneErrorEl, phoneValid ? '' : 'Escribe un teléfono válido (mín. 8 dígitos).');
 
         if (deliveryTypeValue === 'delivery') {
-            setInlineError(savedAddressSelect, deliveryErrorEl, locationValid ? '' : 'Selecciona una dirección guardada (Mi cuenta).');
+            setInlineError(savedAddressSelect, deliveryErrorEl, locationValid ? '' : (isLoggedIn ? 'Selecciona una de tus direcciones.' : 'Escribe tu dirección o márcala en el mapa.'));
         } else {
             setInlineError(savedAddressSelect, deliveryErrorEl, '');
         }
@@ -5911,11 +6086,15 @@ document.addEventListener('DOMContentLoaded', () => {
             authCtaBtn.dataset.authBound = '1';
         }
         
+        // Horario de servicio (js/sr-horario.js). El mostrador (modo manual) no se bloquea.
+        const horarioSt = (window.srHorario && typeof window.srHorario.status === 'function') ? window.srHorario.status() : { open: true };
+        const isOpenNow = isManualMode || horarioSt.open;
+
         // Determinar qué mensaje mostrar
-        if (!isLoggedIn) {
-            errorMsg.textContent = 'Debes iniciar sesión (Mi cuenta) para finalizar tu compra.';
+        if (!isOpenNow) {
+            errorMsg.textContent = `🕒 ${horarioSt.label}. Puedes armar tu pedido y enviarlo en cuanto abramos.`;
             errorMsg.classList.remove('hidden');
-            authCtaBtn.classList.remove('hidden');
+            authCtaBtn.classList.add('hidden');
         } else if (!nameValid) {
             errorMsg.textContent = "Por favor ingresa tu nombre";
             errorMsg.classList.remove('hidden');
@@ -5925,7 +6104,7 @@ document.addEventListener('DOMContentLoaded', () => {
             errorMsg.classList.remove('hidden');
             authCtaBtn.classList.add('hidden');
         } else if (deliveryTypeValue === 'delivery' && !locationValid && !isManualMode) {
-            errorMsg.textContent = "Por favor selecciona una dirección guardada (Mi cuenta)";
+            errorMsg.textContent = isLoggedIn ? "Por favor selecciona tu dirección de entrega" : "Por favor escribe tu dirección o márcala en el mapa";
             errorMsg.classList.remove('hidden');
             authCtaBtn.classList.add('hidden');
         } else if (deliveryTypeValue === 'delivery' && !locationValid && isManualMode) {
@@ -5942,7 +6121,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         
         // Habilitar o deshabilitar botón de WhatsApp
-        const isFormValid = isLoggedIn && nameValid && phoneValid && locationValid && paymentValid;
+        const isFormValid = isOpenNow && nameValid && phoneValid && locationValid && paymentValid;
         sendWhatsappBtn.disabled = !isFormValid;
     }
 
@@ -5976,7 +6155,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (pricing.reward && pricing.reward.freeDelivery && pricing.baseDeliveryFee > 0) {
                     deliveryText = `Envío (recompensa: envío gratis):`;
                 } else {
-                    deliveryText = `Envío (${(userAddress.distance || 0).toFixed(1)} km • ${kmToCharge} km x $${COSTO_POR_KM}):`;
+                    deliveryText = `Envío (${(userAddress.distance || 0).toFixed(1)} km • ${srDeliveryFeeLabel(Number(userAddress.distance || 0))}):`;
                 }
             } else if (deliveryCalcPending > 0) {
                 deliveryFee = 0;
@@ -6077,7 +6256,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     : '';
                 deliveryLiveInfoEl.innerHTML = `
                     <i class="fas fa-route mr-1 text-blue-600"></i>
-                    Distancia: <strong>${km.toFixed(1)} km</strong>${modeText} • Envío: <strong>$${fee.toFixed(0)}</strong>${(pricing.reward && pricing.reward.freeDelivery && pricing.baseDeliveryFee > 0) ? ' (gratis con recompensa)' : ` (${kmToCharge} km x $${COSTO_POR_KM})`}${eta}
+                    Distancia: <strong>${km.toFixed(1)} km</strong>${modeText} • Envío: <strong>$${fee.toFixed(0)}</strong>${(pricing.reward && pricing.reward.freeDelivery && pricing.baseDeliveryFee > 0) ? ' (gratis con recompensa)' : ` (${srDeliveryFeeLabel(km)})`}${eta}
                     ${rewardLine}${couponLine}
                 `;
                 deliveryLiveInfoEl.classList.remove('hidden');
@@ -6102,7 +6281,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (pricing.reward && pricing.reward.freeDelivery && pricing.baseDeliveryFee > 0) {
                         deliveryOptionFeeEl.textContent = `Gratis (recompensa)`;
                     } else {
-                        deliveryOptionFeeEl.textContent = `$${deliveryFee.toFixed(0)} (${kmToCharge} km x $${COSTO_POR_KM})`;
+                        deliveryOptionFeeEl.textContent = deliveryFee === 0 ? 'Gratis (menos de 1 km)' : `$${deliveryFee.toFixed(0)}`;
                     }
                 } else if (deliveryCalcPending > 0) {
                     deliveryOptionFeeEl.textContent = 'Calculando...';
@@ -6382,6 +6561,78 @@ document.addEventListener('DOMContentLoaded', () => {
         return message;
     }
 
+    // Con sesión iniciada no se piden nombre ni teléfono si la cuenta ya los tiene:
+    // se muestra "Pedido a nombre de X" con opción de cambiar. Si falta alguno, se pide
+    // solo ese dato y se guarda en la cuenta (updateClientContact) para no volver a pedirlo.
+    function applySessionContact(cliente) {
+        if (!customerNameInput || !customerPhoneInput) return;
+        if (typeof window.__MANUAL_MODE !== 'undefined' && window.__MANUAL_MODE === true) return;
+        const panel = customerNameInput.closest('.checkout-panel');
+        if (!panel) return;
+        const manager = window.firebaseClientManager;
+        const user = manager && typeof manager.getCurrentUser === 'function' ? manager.getCurrentUser() : null;
+        const nameWrap = customerNameInput.parentElement;
+        const phoneWrap = customerPhoneInput.parentElement;
+        let summary = document.getElementById('sr-session-contact');
+
+        if (!user) {
+            if (summary) summary.remove();
+            nameWrap.classList.remove('hidden');
+            phoneWrap.classList.remove('hidden');
+            return;
+        }
+
+        const esc = (v) => String(v || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+        // Un correo no cuenta como nombre (algunas fichas guardaron el correo en "nombre")
+        const asName = (v) => { const t = String(v || '').trim(); return t && !t.includes('@') ? t : ''; };
+        const nombre = asName(cliente && cliente.nombre) || asName(user.displayName);
+        const tel = String((cliente && (cliente.telefono || cliente.phone || cliente.celular)) || '').trim();
+        if (!customerNameInput.dataset.userEdited) customerNameInput.value = nombre;
+        if (tel && !customerPhoneInput.dataset.userEdited) customerPhoneInput.value = tel;
+
+        const hasName = !!nombre;
+        const hasPhone = tel.replace(/\D/g, '').length >= 8;
+        const editing = panel.dataset.srEditingContact === '1';
+
+        if (!summary) {
+            summary = document.createElement('div');
+            summary.id = 'sr-session-contact';
+            summary.className = 'sr-session-contact';
+            const fields = panel.querySelector('.space-y-3');
+            if (fields) fields.parentElement.insertBefore(summary, fields);
+            summary.addEventListener('click', (e) => {
+                if (!e.target.closest('[data-sr-edit-contact]')) return;
+                panel.dataset.srEditingContact = '1';
+                nameWrap.classList.remove('hidden');
+                phoneWrap.classList.remove('hidden');
+                customerNameInput.focus();
+            });
+        }
+        summary.innerHTML = (hasName || hasPhone)
+            ? `<div class="sr-session-contact-row"><i class="fas fa-circle-check" aria-hidden="true"></i>` +
+              `<span>Pedido a nombre de <b>${esc(nombre || 'tu cuenta')}</b>${hasPhone ? ` · ${esc(tel)}` : ''}</span>` +
+              `<button type="button" data-sr-edit-contact>Cambiar</button></div>` +
+              (!hasName || !hasPhone ? `<p class="sr-session-contact-note">Completa ${!hasName && !hasPhone ? 'tu nombre y teléfono' : (!hasName ? 'tu nombre' : 'tu teléfono')} una sola vez; lo guardamos en tu cuenta.</p>` : '')
+            : `<p class="sr-session-contact-note">Completa tu nombre y teléfono una sola vez; lo guardamos en tu cuenta.</p>`;
+
+        nameWrap.classList.toggle('hidden', hasName && !editing);
+        phoneWrap.classList.toggle('hidden', hasPhone && !editing);
+
+        // Guardar en la cuenta lo que el cliente escriba aquí (una sola vez)
+        if (!panel.dataset.srContactSaveBound) {
+            panel.dataset.srContactSaveBound = '1';
+            const save = () => {
+                const m = window.firebaseClientManager;
+                if (!m || typeof m.updateClientContact !== 'function' || !m.getCurrentUser()) return;
+                m.updateClientContact({ nombre: customerNameInput.value, telefono: customerPhoneInput.value })
+                    .catch((e) => console.warn('No se pudo guardar el contacto en la cuenta:', e));
+            };
+            customerNameInput.addEventListener('change', save);
+            customerPhoneInput.addEventListener('change', save);
+        }
+        try { validateCheckoutForm(); } catch (_) {}
+    }
+
     // Guardar y cargar datos
     function loadCustomerData() {
         // 1) Rellenar desde sesión de Firebase si existe
@@ -6389,6 +6640,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (window.firebaseClientManager && typeof window.firebaseClientManager.getClient === 'function') {
                 const manager = window.firebaseClientManager;
                 manager.getClient().then(function(cliente) {
+                    try { applySessionContact(cliente); } catch (_) {}
                     if (!cliente) return;
 
                     try { setActiveRewardState(cliente.activeReward || null); } catch (_) {}
@@ -6453,7 +6705,7 @@ document.addEventListener('DOMContentLoaded', () => {
         //    o desde 'customerName' (localStorage), por si la sesión Firebase aún no respondió.
         try {
             const savedName = localStorage.getItem('customerName');
-            if (savedName && customerNameInput && !customerNameInput.dataset.userEdited && !customerNameInput.value) {
+            if (savedName && !savedName.includes('@') && customerNameInput && !customerNameInput.dataset.userEdited && !customerNameInput.value) {
                 customerNameInput.value = savedName;
             }
             const rawSess = localStorage.getItem('sr_verified_customer_session');
@@ -6475,7 +6727,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Modal CTA de registro: solo para usuarios SIN sesión iniciada
-    let registerCtaDismissed = false;
+    // Si el cliente lo cierra, no se vuelve a mostrar en 3 días (no interrumpir cada visita)
+    const REGISTER_CTA_SNOOZE_MS = 3 * 24 * 60 * 60 * 1000;
+    let registerCtaDismissed = (() => {
+        try { return Date.now() - Number(localStorage.getItem('sr_register_cta_closed_at') || 0) < REGISTER_CTA_SNOOZE_MS; } catch (_) { return false; }
+    })();
     function updateRegisterCtaModalVisibility(authUser) {
         const modal = document.getElementById('register-cta-modal');
         if (!modal) return;
@@ -6510,7 +6766,10 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         // Mostrar solo si NO hay sesión y no fue cerrado en esta vista
-        const shouldShow = !isLoggedIn && !registerCtaDismissed;
+        // Nunca encima de otra ventana abierta (personalizar, combo, carrito, confirmar pedido)
+        const otherOpen = !!document.querySelector('#customization-modal.flex, #combo-modal.flex, #checkout-modal.flex, #order-success-modal.flex, #sr-auth-modal.flex, #cart-sidebar.translate-x-0');
+        const isShowing = modal.classList.contains('flex');
+        const shouldShow = !isLoggedIn && !registerCtaDismissed && (isShowing || !otherOpen);
         modal.classList.toggle('hidden', !shouldShow);
         modal.classList.toggle('flex', shouldShow);
     }
@@ -6579,7 +6838,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (typeof manager.onAuthChange === 'function') {
                     manager.onAuthChange(function(user) {
                         try { updateRegisterCtaModalVisibility(user); } catch (_) {}
+                        if (!user) { try { applySessionContact(null); } catch (_) {} }
                         if (user) {
+                            manager.getClient(user.uid).then(function(c) { try { applySessionContact(c); } catch (_) {} }).catch(function() {});
                             manager.getClient(user.uid).then(applyFromCliente).catch(function(e) {
                                 console.warn('No se pudo obtener cliente al cambiar sesión:', e);
                             });
@@ -6639,13 +6900,14 @@ document.addEventListener('DOMContentLoaded', () => {
         // Dirección principal (si existe y ya tiene costo guardado)
         const d = (cliente && cliente.direccion) || {};
         const formattedPrimary = (d.formatted || '').trim() || [d.calle, d.numero, d.colonia].filter(Boolean).join(' ');
-        if (formattedPrimary && hasSavedDeliveryMeta(d)) {
-            out.push({ value: '__primary__', label: `Dirección principal: ${formattedPrimary}` });
-        }
+        const sameSpot = (a, b) => a && b && a.lat != null && b.lat != null
+            && Math.abs(Number(a.lat) - Number(b.lat)) < 1e-6 && Math.abs(Number(a.lng) - Number(b.lng)) < 1e-6;
 
         const list = Array.isArray(cliente && cliente.direcciones) ? cliente.direcciones.slice() : [];
         // Mostrar las más recientes primero
         list.sort((a, b) => Number(b && b.createdAtMs || 0) - Number(a && a.createdAtMs || 0));
+        const entries = [];
+        const seen = new Set();
         list.forEach((entry) => {
             if (!entry) return;
             const formatted = (entry.formatted || '').trim();
@@ -6653,9 +6915,20 @@ document.addEventListener('DOMContentLoaded', () => {
             const id = entry.id ? String(entry.id) : '';
             if (!id) return;
             if (!hasSavedDeliveryMeta(entry)) return;
-            out.push({ value: `addr:${id}`, label: formatted, entry });
+            // Sin duplicados: misma ubicación y mismo texto = una sola opción
+            const key = `${formatted.toLowerCase()}|${Number(entry.lat).toFixed(5)}|${Number(entry.lng).toFixed(5)}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            entries.push({ value: `addr:${id}`, label: formatted, entry, isPrimary: sameSpot(entry, d) });
         });
-        return out;
+
+        // Si la principal ya está en la lista, no se repite: se marca esa como "Principal"
+        const primaryInList = entries.some((e) => e.isPrimary);
+        if (formattedPrimary && hasSavedDeliveryMeta(d) && !primaryInList) {
+            out.push({ value: '__primary__', label: formattedPrimary, entry: d, isPrimary: true });
+        }
+        entries.sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
+        return out.concat(entries);
     }
 
     async function applyAddressSelection(choice, cliente) {
@@ -6678,8 +6951,9 @@ document.addEventListener('DOMContentLoaded', () => {
             const lng = d.lng != null ? Number(d.lng) : null;
             setSavedSelection({ type: 'primary' });
 
-            const savedDeliveryPrice = d.deliveryPrice != null ? Number(d.deliveryPrice) : null;
             const savedDistanceKm = d.distanceKm != null ? Number(d.distanceKm) : null;
+            // Tarifa vigente según la distancia guardada (el costo grabado puede ser de la tarifa anterior)
+            const savedDeliveryPrice = Number.isFinite(savedDistanceKm) ? srDeliveryFee(savedDistanceKm) : (d.deliveryPrice != null ? Number(d.deliveryPrice) : null);
             const savedDurationMin = d.durationMin != null ? Number(d.durationMin) : null;
             if (!Number.isFinite(savedDeliveryPrice) || !Number.isFinite(savedDistanceKm) || !formatted) return;
 
@@ -6687,7 +6961,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 formatted_address: formatted,
                 distance: savedDistanceKm,
                 deliveryPrice: savedDeliveryPrice,
-                zone: `Envío a $${COSTO_POR_KM}/km`,
+                zone: 'Envío a domicilio',
                 coordinates: (Number.isFinite(lat) && Number.isFinite(lng)) ? { lat, lng } : null,
                 durationMin: Number.isFinite(savedDurationMin) ? savedDurationMin : null,
                 distanceSource: 'firebase'
@@ -6721,8 +6995,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const lng = entry.lng != null ? Number(entry.lng) : null;
             setSavedSelection({ type: 'addr', id });
 
-            const savedDeliveryPrice = entry.deliveryPrice != null ? Number(entry.deliveryPrice) : null;
             const savedDistanceKm = entry.distanceKm != null ? Number(entry.distanceKm) : null;
+            const savedDeliveryPrice = Number.isFinite(savedDistanceKm) ? srDeliveryFee(savedDistanceKm) : (entry.deliveryPrice != null ? Number(entry.deliveryPrice) : null);
             const savedDurationMin = entry.durationMin != null ? Number(entry.durationMin) : null;
             if (!Number.isFinite(savedDeliveryPrice) || !Number.isFinite(savedDistanceKm) || !formatted) return;
 
@@ -6730,7 +7004,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 formatted_address: formatted,
                 distance: savedDistanceKm,
                 deliveryPrice: savedDeliveryPrice,
-                zone: `Envío a $${COSTO_POR_KM}/km`,
+                zone: 'Envío a domicilio',
                 coordinates: (Number.isFinite(lat) && Number.isFinite(lng)) ? { lat, lng } : null,
                 durationMin: Number.isFinite(savedDurationMin) ? savedDurationMin : null,
                 distanceSource: 'firebase'
@@ -6759,6 +7033,59 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // Tarjetas de dirección del checkout (el <select> oculto sigue siendo la fuente de verdad)
+    function renderAddressCards(selectEl, options, emptyMessage) {
+        const wrap = document.getElementById('sr-address-cards');
+        if (!wrap || !selectEl) return;
+        const esc = (v) => String(v == null ? '' : v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+        const real = (options || []).filter((o) => !o.disabled);
+        if (!real.length) {
+            wrap.innerHTML = `<div class="sr-addr-empty"><i class="fas fa-location-dot" aria-hidden="true"></i><p>${esc(emptyMessage || 'Aún no tienes direcciones guardadas.')}</p></div>`;
+            return;
+        }
+        const icons = { Casa: 'fa-house', Trabajo: 'fa-briefcase' };
+        wrap.innerHTML = real.map((o) => {
+            const e = o.entry || {};
+            const full = String(o.label || '');
+            const parts = full.split(' · Ref: ');
+            const main = parts[0];
+            const refs = e.referencias || parts[1] || '';
+            const etiqueta = e.etiqueta || (o.isPrimary ? 'Principal' : 'Dirección');
+            const km = Number(e.distanceKm);
+            const priceNow = Number.isFinite(km) ? srDeliveryFee(km) : Number(e.deliveryPrice);
+            const price = priceNow == null ? NaN : Number(priceNow);
+            const meta = [Number.isFinite(price) ? (price === 0 ? 'Envío GRATIS' : `Envío $${price.toFixed(0)}`) : (Number.isFinite(km) ? 'Fuera de cobertura' : ''), Number.isFinite(km) ? `${km.toFixed(1)} km` : '']
+                .filter(Boolean).join(' · ');
+            const checked = selectEl.value === o.value;
+            return `
+                <button type="button" role="radio" aria-checked="${checked}" class="sr-addr${checked ? ' is-selected' : ''}" data-addr-value="${esc(o.value)}">
+                    <span class="sr-addr-icon"><i class="fas ${icons[etiqueta] || 'fa-location-dot'}" aria-hidden="true"></i></span>
+                    <span class="sr-addr-body">
+                        <span class="sr-addr-top"><b>${esc(etiqueta)}</b>${o.isPrimary && etiqueta !== 'Principal' ? '<span class="sr-addr-badge">Principal</span>' : ''}</span>
+                        <span class="sr-addr-text">${esc(main)}</span>
+                        ${refs ? `<span class="sr-addr-refs">${esc(refs)}</span>` : ''}
+                        ${meta ? `<span class="sr-addr-meta">${esc(meta)}</span>` : ''}
+                    </span>
+                    <span class="sr-addr-check" aria-hidden="true"><i class="fas fa-check"></i></span>
+                </button>`;
+        }).join('');
+        if (!wrap.dataset.bound) {
+            wrap.dataset.bound = '1';
+            wrap.addEventListener('click', (ev) => {
+                const card = ev.target.closest('[data-addr-value]');
+                const sel = document.getElementById('saved-address-select');
+                if (!card || !sel) return;
+                sel.value = card.getAttribute('data-addr-value');
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+                wrap.querySelectorAll('.sr-addr').forEach((c) => {
+                    const on = c === card;
+                    c.classList.toggle('is-selected', on);
+                    c.setAttribute('aria-checked', String(on));
+                });
+            });
+        }
+    }
+
     function setupSavedAddressesSelector() {
         const section = document.getElementById('saved-addresses-section');
         const initialSelect = document.getElementById('saved-address-select');
@@ -6776,17 +7103,75 @@ document.addEventListener('DOMContentLoaded', () => {
             selectEl.appendChild(o);
             selectEl.value = '__select__';
             selectEl.disabled = true;
-            if (hintEl) hintEl.textContent = message || '';
+            if (hintEl) hintEl.textContent = '';
+            renderAddressCards(selectEl, [], message);
         }
 
         function show() {
             section.classList.remove('hidden');
             selectEl.disabled = false;
+            hideGuest();
         }
+
+        // ── Invitado (sin cuenta): escribe su dirección o la marca en el mapa ──
+        const manageLink = document.getElementById('manage-addresses-btn');
+        const manageLinkHtml = manageLink ? manageLink.innerHTML : '';
+        function hideGuest() {
+            try { if (window.srGuestAddress) window.srGuestAddress.unmount(); } catch (_) {}
+            if (manageLink) manageLink.innerHTML = manageLinkHtml;
+        }
+        function showGuest() {
+            section.classList.remove('hidden');
+            if (document.getElementById('sr-guest-address')) return; // ya está montado
+            selectEl.innerHTML = '';
+            [['__select__', 'Selecciona una dirección…'], ['__guest__', 'Dirección del invitado']].forEach(([v, t]) => {
+                const o = document.createElement('option');
+                o.value = v;
+                o.textContent = t;
+                selectEl.appendChild(o);
+            });
+            selectEl.value = '__select__';
+            selectEl.disabled = false;
+            if (hintEl) hintEl.textContent = '';
+            const cards = document.getElementById('sr-address-cards');
+            if (cards) cards.innerHTML = '';
+            if (manageLink) manageLink.innerHTML = '<i class="fas fa-user" aria-hidden="true"></i> ¿Tienes cuenta? Inicia sesión y gana puntos';
+            if (window.srGuestAddress && cards) {
+                window.srGuestAddress.mount(cards);
+            } else if (cards) {
+                cards.innerHTML = '<div class="sr-addr-empty"><i class="fas fa-location-dot" aria-hidden="true"></i><p>No se pudo cargar el buscador de direcciones. Recarga la página.</p></div>';
+            }
+        }
+
+        // js/sr-guest-address.js avisa aquí cuando el invitado elige (o borra) su dirección
+        window.srSetGuestAddress = function (sel) {
+            if (window.__cachedClienteForAddresses) return; // con sesión mandan las direcciones guardadas
+            const s = document.getElementById('saved-address-select');
+            const km = sel ? Number(sel.distanceKm) : NaN;
+            const fee = sel ? srDeliveryFee(km) : null;
+            if (!sel || fee === null) {
+                userAddress = null;
+                if (s) s.value = '__select__';
+            } else {
+                userAddress = {
+                    formatted_address: String(sel.formatted),
+                    distance: km,
+                    deliveryPrice: fee,
+                    zone: 'Envío a domicilio',
+                    coordinates: (isFinite(sel.lat) && isFinite(sel.lng)) ? { lat: Number(sel.lat), lng: Number(sel.lng) } : null,
+                    durationMin: null,
+                    distanceSource: 'invitado'
+                };
+                if (s) s.value = '__guest__';
+                try { displaySelectedAddress({ formatted_address: userAddress.formatted_address }); } catch (_) {}
+            }
+            try { updateCheckoutTotals(); } catch (_) {}
+            try { validateCheckoutForm(); } catch (_) {}
+        };
 
         async function refresh(cliente) {
             if (!cliente) {
-                showDisabled('Inicia sesión en “Mi cuenta” para ver tus direcciones guardadas.');
+                showGuest();
                 return;
             }
 
@@ -6829,7 +7214,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
 
-            if (hintEl) hintEl.textContent = 'Si quieres agregar otra dirección, usa el botón “Mi cuenta”.';
+            if (hintEl) hintEl.textContent = '';
+            renderAddressCards(selectEl, options);
 
             // Si ya hay una selección real, aplicarla
             if (selectEl.value && selectEl.value !== '__select__') {
@@ -6847,6 +7233,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         selectEl.addEventListener('change', async (e) => {
             const value = e.target.value;
+            if (value === '__guest__') return; // la maneja js/sr-guest-address.js
             try {
                 const cliente = window.__cachedClienteForAddresses || null;
                 await applyAddressSelection(value, cliente);
@@ -6860,7 +7247,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 manager.onAuthChange(async (user) => {
                     if (!user) {
                         window.__cachedClienteForAddresses = null;
-                        showDisabled('Inicia sesión en “Mi cuenta” para ver tus direcciones guardadas.');
+                        showGuest();
                         return;
                     }
                     try {
@@ -6879,12 +7266,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     refresh(cliente);
                 }).catch(() => {
                     window.__cachedClienteForAddresses = null;
-                    showDisabled('Inicia sesión en “Mi cuenta” para ver tus direcciones guardadas.');
+                    showGuest();
                 });
             } else if (tries < 50) {
                 setTimeout(() => waitForManager(tries + 1), 150);
             } else {
-                showDisabled('Inicia sesión en “Mi cuenta” para ver tus direcciones guardadas.');
+                showGuest();
             }
         }
 
@@ -6900,6 +7287,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const savedCart = JSON.parse(localStorage.getItem('cart'));
             if (savedCart && Array.isArray(savedCart)) {
                 cart = savedCart;
+                // Ajustar a los precios vigentes del admin cuando el menú ya esté listo
+                setTimeout(() => { try { syncCartPricesWithMenu(); } catch (_) {} }, 0);
             }
         } catch (e) {
             console.error('Error loading cart:', e);
@@ -7367,6 +7756,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const laterBtn = document.getElementById('register-cta-later');
             function dismiss() {
                 registerCtaDismissed = true;
+                try { localStorage.setItem('sr_register_cta_closed_at', String(Date.now())); } catch (_) {}
                 updateRegisterCtaModalVisibility();
             }
             if (closeBtn) closeBtn.addEventListener('click', dismiss);
@@ -8693,7 +9083,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 name: deliveryZone.zone,
                 distance: distanceKm,
                 fee: deliveryZone.price,
-                time: getEtaText(distanceKm, durationMin),
+                time: (typeof getEtaText === 'function' ? getEtaText : (window.srGetEtaText || (() => '')))(distanceKm, durationMin),
                 description: deliveryZone.description,
                 color: deliveryZone.color
             });
@@ -8772,11 +9162,11 @@ document.addEventListener('DOMContentLoaded', () => {
             ? ` • ~${durationMin} min`
             : '';
         const fee = calculateDeliveryPrice(distanceKm);
-        const feeText = (fee !== null) ? ` • Envío: $${fee} ($${COSTO_POR_KM}/km)` : '';
+        const feeText = (fee !== null) ? ` • Envío: ${srDeliveryFeeLabel(distanceKm)}` : ' • Fuera de cobertura';
 
         distanceInfo.innerHTML = `
             <i class="fas fa-route mr-1"></i>
-            La distancia es de ${distanceKm.toFixed(1)} km, cobra ${COSTO_POR_KM} pesos por KM${feeText}${etaText}
+            La distancia es de ${distanceKm.toFixed(1)} km${feeText}${etaText}
         `;
 
         // Fallback: si el cálculo informativo obtuvo fee válido, establecer userAddress para totales
@@ -8922,7 +9312,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     </div>
                     <div class="text-xs text-red-600 mt-2">
                         <strong>Zonas de entrega:</strong><br>
-                        • Tarifa: $${COSTO_POR_KM} por KM (se redondea hacia abajo)<br>
+                        • Tarifa: ${DELIVERY_TIERS_TEXT}<br>
                         • Cobertura máxima: ${MAX_DELIVERY_DISTANCE} km
                     </div>
                 </div>
@@ -8991,7 +9381,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (helpText) {
             helpText.innerHTML = `
                 <i class="fas fa-info-circle text-blue-500 mr-1"></i>
-                Escribe tu dirección completa y validaremos la distancia desde Coahuila 36. El envío se calcula a $${COSTO_POR_KM}/km (redondeo al entero más cercano, máximo ${MAX_DELIVERY_DISTANCE} km).
+                Escribe tu dirección completa y validaremos la distancia desde Coahuila 36. Envío: ${DELIVERY_TIERS_TEXT}.
             `;
             helpText.classList.remove('text-gray-500');
             helpText.classList.add('text-blue-600');
@@ -9172,7 +9562,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     quantity: item.quantity,
                     unitPrice: parseFloat(unitPrice.toFixed(2)),
                     price: parseFloat((unitPrice * item.quantity).toFixed(2)),
-                    customizations: customizations || ''
+                    customizations: customizations || '',
+                    kitchen: buildKitchenDetail(item)
                 };
             });
             
@@ -9323,7 +9714,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function showNotification(message, type = 'info') {
         // Crear elemento de notificación
         const notification = document.createElement('div');
-        notification.className = `fixed top-4 right-4 z-50 p-4 rounded-lg shadow-lg max-w-sm transition-all duration-300 transform translate-x-full`;
+        notification.className = `fixed top-4 right-4 z-50 p-4 rounded-lg shadow-lg max-w-sm sr-toast transform translate-x-full`;
         
         // Estilos según tipo
         const styles = {
@@ -9445,11 +9836,11 @@ function updateDailyPromotions() {
             color: 'from-purple-600 to-purple-800',
             hasPromo: true
         },
-        5: { // Viernes - Carne extra y tocino 50% descuento
+        5: { // Viernes - Carne Suprema: Doble Carne por +$10
             day: 'VIERNES',
-            title: 'CARNE & TOCINO',
-            discount: '50% OFF',
-            description: 'Carne extra + tocino',
+            title: 'CARNE SUPREMA',
+            discount: 'Doble carne',
+            description: 'Por solo +$10',
             color: 'from-red-600 to-red-800',
             hasPromo: true
         }
