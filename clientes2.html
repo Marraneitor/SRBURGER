@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="es" class="sr-dark dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Clientes y puntos (v2)</title>
+  <script>
+    // Tema: oscuro por defecto (clave sr_theme)
+    try {
+      if ((localStorage.getItem('sr_theme') || 'dark') === 'dark') document.documentElement.classList.add('dark');
+    } catch (_) { document.documentElement.classList.add('dark'); }
+  </script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>tailwind.config = { darkMode: 'class' };</script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Poppins:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles/sr-ui.css">
+  <script src="js/sr-shell.js" defer></script>
+  <script type="module" src="js/firebase-config.js?v=2026-12-01-clientes2"></script>
+  <style>
+    body { font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+    h1, h2, h3 { font-family: Poppins, Inter, sans-serif; }
+    .chip[aria-pressed="true"] { background: rgba(22,163,74,0.18); border-color: rgba(34,197,94,0.55); color: #BBF7D0; }
+    .row-btn:focus-visible, .chip:focus-visible, .btn:focus-visible { outline: 2px solid #4ADE80; outline-offset: 2px; }
+    @media (prefers-reduced-motion: no-preference) {
+      .fade-in { animation: fadeIn 0.25s ease forwards; }
+    }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100">
+  <main class="max-w-6xl mx-auto px-4 py-6 space-y-5">
+
+    <!-- Encabezado -->
+    <section class="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight flex items-center gap-3">
+          <span class="w-10 h-10 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 text-slate-950 flex items-center justify-center shadow-md"><i class="fa-solid fa-users text-lg"></i></span>
+          Clientes y puntos
+        </h1>
+        <p class="text-sm text-slate-400 mt-2">Todos los clientes en una sola lista: los registrados en <span class="text-sky-300 font-semibold">Mi Cuenta</span> y los dados de alta a mano en <span class="text-slate-200 font-semibold">Registro manual</span>. Si un cliente está en los dos, sale una sola vez (se unen por teléfono).</p>
+        <p id="sync-status" class="text-xs text-slate-500 mt-1" aria-live="polite">Cargando clientes…</p>
+      </div>
+      <button id="new-customer-btn" type="button" class="btn self-start md:self-auto inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-gradient-to-br from-green-600 to-green-700 hover:from-green-500 hover:to-green-600 active:scale-[0.98] text-white font-semibold shadow-md transition-all duration-200">
+        <i class="fa-solid fa-user-plus text-base"></i> Nuevo cliente
+      </button>
+    </section>
+
+    <!-- Resumen -->
+    <section class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div class="rounded-2xl bg-slate-900/70 border border-slate-800 p-4 shadow-sm">
+        <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">Clientes</div>
+        <div id="stat-total" class="text-2xl font-bold mt-1">—</div>
+      </div>
+      <div class="rounded-2xl bg-slate-900/70 border border-slate-800 p-4 shadow-sm">
+        <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">En Mi Cuenta</div>
+        <div id="stat-accounts" class="text-2xl font-bold mt-1 text-sky-300">—</div>
+      </div>
+      <div class="rounded-2xl bg-slate-900/70 border border-slate-800 p-4 shadow-sm">
+        <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">Puntos acumulados</div>
+        <div id="stat-points" class="text-2xl font-bold mt-1 text-amber-300">—</div>
+      </div>
+      <div class="rounded-2xl bg-slate-900/70 border border-slate-800 p-4 shadow-sm">
+        <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">Puntos automáticos</div>
+        <div id="stat-auto" class="text-sm font-semibold mt-2 text-emerald-300">Revisando…</div>
+      </div>
+    </section>
+
+    <!-- Lista -->
+    <section class="rounded-3xl bg-slate-900/60 border border-slate-800 shadow-md">
+      <div class="p-4 border-b border-slate-800 flex flex-col md:flex-row md:items-center gap-3">
+        <div class="relative flex-1">
+          <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 text-sm"></i>
+          <label for="search" class="sr-only">Buscar cliente</label>
+          <input id="search" type="search" autocomplete="off" placeholder="Buscar por nombre, teléfono o dirección" class="w-full pl-10 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-green-500 transition-all duration-200" />
+        </div>
+        <div class="flex items-center gap-2 overflow-x-auto" role="group" aria-label="Filtrar clientes">
+          <button type="button" class="chip px-3 py-2 rounded-full border border-slate-700 text-xs font-semibold text-slate-300 hover:bg-slate-800 active:scale-95 transition-all duration-200 whitespace-nowrap" data-filter="all" aria-pressed="true">Todos <span data-count="all" class="text-slate-500"></span></button>
+          <button type="button" class="chip px-3 py-2 rounded-full border border-slate-700 text-xs font-semibold text-slate-300 hover:bg-slate-800 active:scale-95 transition-all duration-200 whitespace-nowrap" data-filter="account" aria-pressed="false"><i class="fa-solid fa-circle-user mr-1"></i>Mi Cuenta <span data-count="account" class="text-slate-500"></span></button>
+          <button type="button" class="chip px-3 py-2 rounded-full border border-slate-700 text-xs font-semibold text-slate-300 hover:bg-slate-800 active:scale-95 transition-all duration-200 whitespace-nowrap" data-filter="manual" aria-pressed="false"><i class="fa-solid fa-address-book mr-1"></i>Registro manual <span data-count="manual" class="text-slate-500"></span></button>
+        </div>
+      </div>
+      <div id="list-empty" class="hidden px-4 py-12 text-center text-sm text-slate-400">No hay clientes que coincidan.</div>
+      <ul id="customer-list" class="divide-y divide-slate-800/80" aria-label="Lista de clientes"></ul>
+    </section>
+
+    <!-- Herramientas -->
+    <details class="rounded-3xl bg-slate-900/40 border border-slate-800 shadow-sm group">
+      <summary class="cursor-pointer select-none list-none p-4 flex items-center justify-between gap-3 rounded-3xl hover:bg-slate-900/60 transition-all duration-200">
+        <span class="font-semibold flex items-center gap-2"><i class="fa-solid fa-toolbox text-slate-400 text-base"></i> Herramientas</span>
+        <span class="text-xs text-slate-500">Importar y exportar <i class="fa-solid fa-chevron-down ml-1 transition-transform group-open:rotate-180"></i></span>
+      </summary>
+      <div class="p-4 pt-0 grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="rounded-2xl border border-slate-800 bg-slate-950/40 p-4 space-y-3">
+          <h2 class="font-semibold flex items-center gap-2"><i class="fa-solid fa-file-csv text-purple-300 text-base"></i> Importar lista (CSV)</h2>
+          <p class="text-xs text-slate-400">Una línea por cliente: <code class="text-slate-300">Nombre,Teléfono,Dirección</code>. El teléfono puede ir vacío o "No disponible".</p>
+          <textarea id="bulk-import-text" rows="6" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs focus:outline-none focus:ring-2 focus:ring-green-500" placeholder="Nombre,Teléfono,Dirección&#10;Ana,9221234567,Centro"></textarea>
+          <div class="flex items-center justify-between gap-3">
+            <span id="bulk-import-status" class="text-xs text-slate-400" aria-live="polite"></span>
+            <button id="bulk-import-btn" type="button" class="btn px-4 py-2 rounded-full bg-purple-600/80 hover:bg-purple-600 active:scale-95 text-xs font-semibold transition-all duration-200"><i class="fa-solid fa-cloud-arrow-up mr-1"></i> Importar</button>
+          </div>
+        </div>
+        <div class="rounded-2xl border border-slate-800 bg-slate-950/40 p-4 space-y-3">
+          <h2 class="font-semibold flex items-center gap-2"><i class="fa-solid fa-right-left text-sky-300 text-base"></i> Respaldo JSON</h2>
+          <p class="text-xs text-slate-400">Exporta o importa la lista de clientes sin cuenta (la que usa Pedido manual).</p>
+          <div class="flex flex-wrap gap-2">
+            <button id="export-btn" type="button" class="btn px-4 py-2 rounded-full bg-slate-800 hover:bg-slate-700 active:scale-95 text-xs font-semibold transition-all duration-200"><i class="fa-solid fa-file-export mr-1"></i> Exportar</button>
+            <label class="btn px-4 py-2 rounded-full border border-slate-700 hover:bg-slate-800 text-xs font-semibold cursor-pointer transition-all duration-200 focus-within:ring-2 focus-within:ring-green-500"><i class="fa-solid fa-file-import mr-1"></i> Importar<input id="import-file" type="file" accept="application/json" class="sr-only" /></label>
+            <button id="clear-all-btn" type="button" class="btn px-4 py-2 rounded-full bg-red-600/70 hover:bg-red-600 active:scale-95 text-xs font-semibold transition-all duration-200"><i class="fa-solid fa-trash mr-1"></i> Vaciar lista sin cuenta</button>
+          </div>
+        </div>
+      </div>
+    </details>
+  </main>
+
+  <!-- Ficha del cliente -->
+  <div id="detail-modal" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="detail-name">
+    <div class="glass-effect bg-slate-900 border border-slate-700 w-full sm:max-w-2xl sm:mx-4 rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92vh] flex flex-col fade-in">
+      <div class="p-5 border-b border-slate-800 flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <h2 id="detail-name" class="text-xl font-bold tracking-tight truncate">Cliente</h2>
+          <div id="detail-badges" class="flex flex-wrap gap-2 mt-2"></div>
+        </div>
+        <button type="button" data-close class="btn w-10 h-10 rounded-full bg-slate-800 hover:bg-slate-700 active:scale-95 flex items-center justify-center flex-shrink-0 transition-all duration-200" aria-label="Cerrar"><i class="fa-solid fa-xmark text-lg"></i></button>
+      </div>
+      <div class="overflow-y-auto p-5 space-y-5">
+        <div id="detail-info" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm"></div>
+        <div id="detail-points"></div>
+        <div id="detail-actions" class="flex flex-wrap gap-2"></div>
+        <div>
+          <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Compras</h3>
+          <div id="detail-orders" class="space-y-2 text-sm"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Alta / edición -->
+  <div id="form-modal" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="form-title">
+    <form id="customer-form" class="glass-effect bg-slate-900 border border-slate-700 w-full sm:max-w-md sm:mx-4 rounded-t-3xl sm:rounded-3xl shadow-2xl p-6 space-y-4 fade-in" novalidate>
+      <div class="flex items-center justify-between gap-3">
+        <h2 id="form-title" class="text-lg font-bold tracking-tight">Nuevo cliente</h2>
+        <button type="button" data-close class="btn w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 active:scale-95 flex items-center justify-center transition-all duration-200" aria-label="Cerrar"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <input type="hidden" id="customer-id" />
+      <div>
+        <label for="customer-name" class="text-xs font-semibold uppercase tracking-wider text-slate-400">Nombre</label>
+        <input id="customer-name" type="text" required maxlength="80" class="w-full mt-1 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 focus:outline-none focus:ring-2 focus:ring-green-500" placeholder="Nombre completo" />
+      </div>
+      <div>
+        <label for="customer-phone" class="text-xs font-semibold uppercase tracking-wider text-slate-400">Teléfono</label>
+        <input id="customer-phone" type="tel" inputmode="tel" maxlength="20" class="w-full mt-1 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 focus:outline-none focus:ring-2 focus:ring-green-500" placeholder="922 123 4567" />
+      </div>
+      <div>
+        <label for="customer-address" class="text-xs font-semibold uppercase tracking-wider text-slate-400">Dirección</label>
+        <textarea id="customer-address" rows="3" maxlength="240" class="w-full mt-1 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 focus:outline-none focus:ring-2 focus:ring-green-500" placeholder="Calle, número, colonia, referencias…"></textarea>
+      </div>
+      <p id="form-error" class="text-sm text-red-300 hidden" role="alert"></p>
+      <button type="submit" class="btn w-full py-3 rounded-full bg-gradient-to-br from-green-600 to-green-700 hover:from-green-500 hover:to-green-600 active:scale-[0.98] text-white font-semibold shadow-md transition-all duration-200"><i class="fa-solid fa-floppy-disk mr-1"></i> Guardar</button>
+      <p class="text-xs text-slate-500">Estos datos aparecen en el buscador de Pedido manual.</p>
+    </form>
+  </div>
+
+  <script type="module">
+    // Lista de cuentas (colección "clientes") en tiempo real
+    import { collection, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.4/firebase-firestore.js';
+    window.srWatchClients = (db, callback, onError) => onSnapshot(
+      collection(db, 'clientes'),
+      (snap) => callback(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      (err) => { console.warn('[Clientes] clientes en tiempo real:', err); if (onError) onError(err); }
+    );
+  </script>
+  <script>
+  (function () {
+    'use strict';
+
+    const MANUAL_CACHE_KEY = 'sr_manual_customers'; // también lo usa pedido-manual.html
+    const byId = (id) => document.getElementById(id);
+
+    const state = {
+      accounts: [],
+      manual: [],
+      rows: [],
+      filter: 'all',
+      query: '',
+      orders: null,
+      openKey: null
+    };
+
+    // ── Utilidades ─────────────────────────────────────────────
+    function escapeHtml(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+    function sanitizeInput(s, max) {
+      return String(s || '').replace(/<[^>]*>/g, '').trim().slice(0, max || 200);
+    }
+    function digitsOf(v) { return String(v || '').replace(/\D/g, ''); }
+    function phoneKey(v) { const d = digitsOf(v); return d.length >= 8 ? d.slice(-10) : ''; }
+    function isUnavailable(v) {
+      const x = String(v || '').trim().toLowerCase();
+      return !x || ['no disponible', 'desconocido', 'desconocida', 'n/a', 'na', 'null'].includes(x);
+    }
+    function formatMoney(n) {
+      try { return new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(Number(n || 0)); }
+      catch (_) { return '$' + Number(n || 0).toFixed(2); }
+    }
+    function formatDate(v) {
+      try { return new Date(v).toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' }); }
+      catch (_) { return String(v || ''); }
+    }
+    function debounce(fn, ms) {
+      let t = null;
+      return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+    }
+    function accountAddress(a) {
+      if (!a) return '';
+      const d = a.direccion || {};
+      return [d.calle, d.numero, d.colonia].filter(Boolean).join(' ').trim();
+    }
+    function toIso(v) {
+      try {
+        if (!v) return '';
+        if (typeof v.toDate === 'function') return v.toDate().toISOString();
+        if (typeof v.seconds === 'number') return new Date(v.seconds * 1000).toISOString();
+        const d = new Date(v);
+        return isNaN(d) ? '' : d.toISOString();
+      } catch (_) { return ''; }
+    }
+    function setStatus(text) { byId('sync-status').textContent = text; }
+
+    async function waitFor(check, timeoutMs) {
+      const start = Date.now();
+      while (Date.now() - start < (timeoutMs || 8000)) {
+        const v = check();
+        if (v) return v;
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      return null;
+    }
+    const clientMgr = () => waitFor(() => window.firebaseClientManager);
+    const manualMgr = () => waitFor(() => window.firebaseManualCustomerManager);
+
+    // ── Unir clientes con cuenta + clientes manuales (por teléfono) ──
+    function buildRows() {
+      const map = new Map();
+      for (const a of state.accounts) {
+        const ph = phoneKey(a.telefonoDigits || a.telefono);
+        const key = ph ? 'p' + ph : 'a' + a.id;
+        const row = map.get(key) || { key, phone10: ph };
+        row.account = a;
+        map.set(key, row);
+      }
+      for (const m of state.manual) {
+        const ph = phoneKey(m.phoneDigits || m.phone);
+        const key = ph ? 'p' + ph : 'm' + m.id;
+        const row = map.get(key) || { key, phone10: ph };
+        if (!row.manual) row.manual = m;
+        map.set(key, row);
+      }
+      state.rows = [...map.values()].map((r) => {
+        const a = r.account;
+        const m = r.manual;
+        const name = (a && a.nombre) || (m && m.name) || (a && a.correo) || '(Sin nombre)';
+        const phone = (a && a.telefono) || (m && m.phone) || '';
+        const address = accountAddress(a) || (m && m.address) || '';
+        const points = a ? Number(a.puntos || 0) : null;
+        return { ...r, name, phone, address, points, search: `${name} ${phone} ${digitsOf(phone)} ${address} ${(a && a.correo) || ''}`.toLowerCase() };
+      }).sort((x, y) => x.name.localeCompare(y.name, 'es', { sensitivity: 'base' }));
+    }
+
+    function renderStats() {
+      const total = state.rows.length;
+      const withAccount = state.rows.filter((r) => r.account).length;
+      const points = state.accounts.reduce((s, a) => s + (Number(a.puntos) || 0), 0);
+      byId('stat-total').textContent = String(total);
+      byId('stat-accounts').textContent = String(withAccount);
+      byId('stat-points').textContent = points.toLocaleString('es-MX');
+      document.querySelector('[data-count="all"]').textContent = total;
+      document.querySelector('[data-count="account"]').textContent = withAccount;
+      document.querySelector('[data-count="manual"]').textContent = state.rows.filter((r) => r.manual).length;
+    }
+
+    function renderList() {
+      const q = state.query;
+      const qDigits = digitsOf(q);
+      const list = state.rows.filter((r) => {
+        if (state.filter === 'account' && !r.account) return false;
+        if (state.filter === 'manual' && !r.manual) return false;
+        if (!q) return true;
+        return r.search.includes(q) || (qDigits.length >= 3 && r.search.includes(qDigits));
+      });
+
+      byId('list-empty').classList.toggle('hidden', list.length > 0);
+      byId('customer-list').innerHTML = list.map((r) => {
+        const initial = escapeHtml(((r.name || '').match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase());
+        const badges = [
+          r.account ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-900/40 text-sky-300"><i class="fa-solid fa-circle-user text-[10px]"></i>Mi Cuenta</span>' : '',
+          r.manual ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300"><i class="fa-solid fa-address-book text-[10px]"></i>Registro manual</span>' : ''
+        ].join('');
+        const pts = r.points != null
+          ? `<div class="text-right"><div class="text-lg font-bold text-amber-300 leading-none">${r.points.toLocaleString('es-MX')}</div><div class="text-[11px] text-slate-500 mt-1">puntos</div></div>`
+          : '<div class="text-right text-[11px] text-slate-500 leading-tight">sin<br>cuenta</div>';
+        return `
+          <li>
+            <button type="button" class="row-btn w-full text-left px-4 py-3 flex items-center gap-3 hover:bg-slate-800/50 active:bg-slate-800 transition-all duration-200" data-key="${escapeHtml(r.key)}">
+              <span class="w-10 h-10 rounded-full ${r.account ? 'bg-sky-500/15 text-sky-300' : 'bg-slate-800 text-slate-300'} flex items-center justify-center font-bold flex-shrink-0">${initial}</span>
+              <span class="min-w-0 flex-1">
+                <span class="flex flex-wrap items-center gap-2"><span class="font-semibold truncate">${escapeHtml(r.name)}</span>${badges}</span>
+                <span class="block text-xs text-slate-400 truncate mt-0.5">${escapeHtml(r.phone || 'Sin teléfono')}${r.address ? ' · ' + escapeHtml(r.address) : ''}</span>
+              </span>
+              ${pts}
+              <i class="fa-solid fa-chevron-right text-slate-600 text-sm"></i>
+            </button>
+          </li>`;
+      }).join('');
+    }
+
+    function renderAll() {
+      buildRows();
+      renderStats();
+      renderList();
+      if (state.openKey) {
+        const r = state.rows.find((x) => x.key === state.openKey);
+        if (r) renderDetail(r); else closeModal('detail-modal');
+      }
+    }
+
+    // ── Modales ────────────────────────────────────────────────
+    let lastFocus = null;
+    function openModal(id) {
+      lastFocus = document.activeElement;
+      const m = byId(id);
+      m.classList.remove('hidden');
+      m.classList.add('flex');
+      const f = m.querySelector('input:not([type=hidden]), button[data-close]');
+      if (f) setTimeout(() => f.focus(), 30);
+    }
+    function closeModal(id) {
+      const m = byId(id);
+      m.classList.add('hidden');
+      m.classList.remove('flex');
+      if (id === 'detail-modal') state.openKey = null;
+      if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+    }
+    ['detail-modal', 'form-modal'].forEach((id) => {
+      const m = byId(id);
+      m.addEventListener('click', (e) => {
+        if (e.target === m || e.target.closest('[data-close]')) closeModal(id);
+      });
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (!byId('form-modal').classList.contains('hidden')) closeModal('form-modal');
+      else if (!byId('detail-modal').classList.contains('hidden')) closeModal('detail-modal');
+    });
+
+    // ── Ficha ──────────────────────────────────────────────────
+    const btnCls = 'btn inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold active:scale-95 transition-all duration-200';
+
+    function renderDetail(r) {
+      const a = r.account;
+      const m = r.manual;
+      byId('detail-name').textContent = r.name;
+      byId('detail-badges').innerHTML = [
+        a ? '<span class="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold bg-sky-900/40 text-sky-300"><i class="fa-solid fa-circle-user text-[10px]"></i> Registrado en Mi Cuenta</span>' : '<span class="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold bg-slate-800 text-slate-300">Sin cuenta</span>',
+        m ? '<span class="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold bg-slate-800 text-slate-300"><i class="fa-solid fa-address-book text-[10px]"></i> Registro manual</span>' : ''
+      ].join('');
+
+      const waDigits = r.phone10 ? '52' + r.phone10 : '';
+      const info = [
+        ['fa-phone', 'Teléfono', r.phone ? `${escapeHtml(r.phone)}${waDigits ? ` <a class="ml-2 text-emerald-300 hover:text-emerald-200 underline" href="https://wa.me/${waDigits}" target="_blank" rel="noopener">WhatsApp</a>` : ''}` : '—'],
+        ['fa-location-dot', 'Dirección', escapeHtml(r.address || '—')],
+        a && a.correo ? ['fa-envelope', 'Correo', escapeHtml(a.correo)] : null,
+        m && a && m.address && m.address !== accountAddress(a) ? ['fa-address-book', 'Dirección (Pedido manual)', escapeHtml(m.address)] : null
+      ].filter(Boolean);
+      byId('detail-info').innerHTML = info.map(([icon, label, val]) => `
+        <div class="rounded-2xl bg-slate-950/50 border border-slate-800 p-3">
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500"><i class="fa-solid ${icon} mr-1"></i>${label}</div>
+          <div class="mt-1 text-slate-200 break-words">${val}</div>
+        </div>`).join('');
+
+      byId('detail-points').innerHTML = a ? `
+        <div class="rounded-2xl bg-gradient-to-br from-amber-500/15 to-orange-500/10 border border-amber-500/30 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <div class="text-xs font-semibold uppercase tracking-wider text-amber-200/80">Puntos</div>
+            <div class="text-3xl font-bold text-amber-300">${Number(a.puntos || 0).toLocaleString('es-MX')}</div>
+            <div class="text-xs text-slate-400 mt-1">1 punto por cada $10. Se suman al marcar el pedido como pagado o entregado.</div>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" data-act="points-add" class="${btnCls} bg-emerald-600/80 hover:bg-emerald-600"><i class="fa-solid fa-plus"></i> Sumar</button>
+            <button type="button" data-act="points-sub" class="${btnCls} bg-slate-800 hover:bg-slate-700"><i class="fa-solid fa-minus"></i> Restar</button>
+            <button type="button" data-act="points-reset" class="${btnCls} border border-red-500/60 text-red-300 hover:bg-red-600 hover:text-white">Reset</button>
+          </div>
+        </div>` : `
+        <div class="rounded-2xl bg-slate-950/50 border border-slate-800 p-4 text-sm text-slate-400">
+          <i class="fa-solid fa-circle-info mr-1"></i> Este cliente no tiene cuenta. Empieza a juntar puntos cuando se registre en <span class="text-slate-200">Mi cuenta</span> con este mismo teléfono.
+        </div>`;
+
+      byId('detail-actions').innerHTML = [
+        `<button type="button" data-act="edit" class="${btnCls} bg-slate-800 hover:bg-slate-700"><i class="fa-solid fa-pen"></i> ${m ? 'Editar datos' : 'Agregar a Pedido manual'}</button>`,
+        m ? `<button type="button" data-act="delete-manual" class="${btnCls} border border-slate-700 text-slate-300 hover:bg-slate-800"><i class="fa-solid fa-trash"></i> Quitar de Pedido manual</button>` : '',
+        a ? `<button type="button" data-act="delete-account" class="${btnCls} border border-red-700 text-red-300 hover:bg-red-700 hover:text-white"><i class="fa-solid fa-user-slash"></i> Eliminar cuenta</button>` : ''
+      ].join('');
+
+      renderOrders(r);
+    }
+
+    async function loadOrders(force) {
+      if (state.orders && !force) return state.orders;
+      const mgr = await waitFor(() => window.firebaseOrderManager);
+      if (!mgr) { state.orders = []; return state.orders; }
+      const [active, history] = await Promise.all([
+        mgr.getOrders(),
+        mgr.getHistoryOrders().catch((e) => { console.warn('[Clientes] historial:', e); return []; })
+      ]);
+      const seen = new Set(active.map((o) => o.id));
+      const archived = history.filter((o) => !seen.has(o.id)).map((o) => ({ ...o, archived: true, timestamp: toIso(o.timestamp || o.archivedAt) }));
+      state.orders = active.concat(archived).sort((x, y) => String(y.timestamp || '').localeCompare(String(x.timestamp || '')));
+      return state.orders;
+    }
+
+    function ordersFor(r) {
+      const uid = r.account ? String(r.account.id) : '';
+      const email = r.account && r.account.correo ? String(r.account.correo).toLowerCase() : '';
+      return (state.orders || []).filter((o) => {
+        if (uid && String(o.clienteId || '') === uid) return true;
+        const op = phoneKey(o.customer && o.customer.phone);
+        if (r.phone10 && op && op === r.phone10) return true;
+        const oe = o.customer && o.customer.email ? String(o.customer.email).toLowerCase() : '';
+        return !!(email && oe && oe === email);
+      });
+    }
+
+    async function renderOrders(r) {
+      const box = byId('detail-orders');
+      if (!state.orders) box.innerHTML = '<div class="text-slate-400 text-sm"><i class="fa-solid fa-circle-notch fa-spin mr-1"></i> Cargando compras…</div>';
+      try { await loadOrders(); } catch (e) {
+        box.innerHTML = '<div class="text-red-300 text-sm">No se pudieron cargar las compras.</div>';
+        return;
+      }
+      if (state.openKey !== r.key) return;
+      const orders = ordersFor(r);
+      if (!orders.length) {
+        box.innerHTML = '<div class="text-slate-400 text-sm">Sin compras registradas.</div>';
+        return;
+      }
+      const totalSpent = orders.filter((o) => o.status !== 'cancelled').reduce((s, o) => s + Number(o.total || 0), 0);
+      box.innerHTML = `<div class="text-xs text-slate-400 mb-1">${orders.length} pedido(s) · ${formatMoney(totalSpent)} en total</div>` + orders.map((o) => {
+        const items = Array.isArray(o.items) ? o.items.map((it) => `${it.quantity || 1}x ${it.name || ''}`).join(', ') : '';
+        const status = String(o.status || '').toLowerCase();
+        let pts;
+        if (o.pointsCredited === true) {
+          pts = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-900/50 text-emerald-300"><i class="fa-solid fa-check"></i> +${Number(o.pointsAdded || Math.floor(Number(o.total || 0) / 10))} pts</span>`;
+        } else if (!r.account) {
+          pts = '<span class="text-[11px] text-slate-500">sin cuenta</span>';
+        } else if (status === 'cancelled' || o.archived) {
+          pts = '<span class="text-[11px] text-slate-500">sin puntos</span>';
+        } else if (status !== 'delivered' && o.paid !== true) {
+          pts = '<span class="text-[11px] text-slate-400">se acredita al cobrar o entregar</span>';
+        } else {
+          pts = `<button type="button" data-act="credit" data-order="${escapeHtml(o.id)}" class="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold bg-amber-900/60 text-amber-200 hover:bg-amber-600 hover:text-white active:scale-95 transition-all duration-200"><i class="fa-solid fa-coins"></i> Acreditar</button>`;
+        }
+        return `
+          <div class="rounded-2xl bg-slate-950/50 border border-slate-800 p-3 flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <div class="text-xs text-slate-400">${escapeHtml(formatDate(o.timestamp))}${status === 'cancelled' ? ' · <span class="text-red-300">cancelado</span>' : ''}</div>
+              <div class="text-slate-200 mt-0.5 break-words">${escapeHtml(items || '—')}</div>
+            </div>
+            <div class="text-right flex-shrink-0 space-y-1">
+              <div class="font-bold text-amber-300">${escapeHtml(formatMoney(o.total))}</div>
+              <div>${pts}</div>
+              ${o.archived ? '<div class="text-[11px] text-slate-500">historial</div>' : `<button type="button" data-act="delete-order" data-order="${escapeHtml(o.id)}" class="text-[11px] text-slate-500 hover:text-red-300 transition-all duration-200"><i class="fa-solid fa-trash-can mr-1"></i>Eliminar</button>`}
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    byId('customer-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-key]');
+      if (!btn) return;
+      const r = state.rows.find((x) => x.key === btn.getAttribute('data-key'));
+      if (!r) return;
+      state.openKey = r.key;
+      renderDetail(r);
+      openModal('detail-modal');
+    });
+
+    byId('detail-modal').addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const r = state.rows.find((x) => x.key === state.openKey);
+      if (!r) return;
+      const act = btn.getAttribute('data-act');
+      const mgr = await clientMgr();
+      try {
+        if (act === 'points-add' || act === 'points-sub') {
+          const raw = window.prompt(act === 'points-add' ? '¿Cuántos puntos sumar?' : '¿Cuántos puntos restar?', '10');
+          if (raw == null) return;
+          const n = Math.trunc(Number(String(raw).replace(',', '.')));
+          if (!Number.isFinite(n) || n <= 0) { alert('Escribe un número mayor a 0.'); return; }
+          await mgr.addManualPoints(r.account.id, act === 'points-add' ? n : -n);
+        } else if (act === 'points-reset') {
+          if (!confirm(`¿Dejar en 0 los puntos de ${r.name}?`)) return;
+          await mgr.resetClientPoints(r.account.id);
+        } else if (act === 'edit') {
+          openForm(r);
+        } else if (act === 'delete-manual') {
+          if (!confirm(`¿Quitar a ${r.name} de la lista de Pedido manual?`)) return;
+          const mm = await manualMgr();
+          await mm.deleteCustomer(r.manual.id);
+          await reloadManual();
+        } else if (act === 'delete-account') {
+          const typed = window.prompt(`Esto borra la cuenta y los puntos de ${r.name}. Sus pedidos se conservan.\nEscribe ELIMINAR para confirmar:`);
+          if (typed == null) return;
+          if (String(typed).trim().toUpperCase() !== 'ELIMINAR') { alert('No se eliminó la cuenta.'); return; }
+          await mgr.deleteClient(r.account.id);
+        } else if (act === 'credit') {
+          btn.disabled = true;
+          const order = (state.orders || []).find((o) => o.id === btn.getAttribute('data-order'));
+          const res = order ? await creditOrder(mgr, order, r.account.id) : { added: 0 };
+          await loadOrders(true);
+          if (!(res.added > 0)) alert(res.reason === 'already_in_client' ? 'Ese pedido ya estaba sumado en sus puntos.' : 'No se sumaron puntos a ese pedido.');
+          const fresh = state.rows.find((x) => x.key === state.openKey);
+          if (fresh) renderOrders(fresh);
+        } else if (act === 'delete-order') {
+          const orderId = btn.getAttribute('data-order');
+          const order = (state.orders || []).find((o) => o.id === orderId);
+          if (!order) return;
+          if (!confirm('¿Eliminar este pedido del historial? No se puede deshacer.')) return;
+          await window.firebaseOrderManager.deleteOrder(orderId);
+          const uid = order.clienteId || (r.account && r.account.id);
+          if (order.pointsCredited === true && uid && Number(order.total) > 0) {
+            await mgr.removePointsFromOrder(Number(order.total), uid);
+          }
+          state.orders = (state.orders || []).filter((o) => o.id !== orderId);
+          renderOrders(r);
+        }
+      } catch (err) {
+        console.error('[Clientes] Acción falló:', act, err);
+        alert('No se pudo completar la acción. Revisa tu conexión.');
+      }
+    });
+
+    // ── Alta / edición (lista de Pedido manual) ───────────────
+    function setFormError(msg) {
+      const el = byId('form-error');
+      el.textContent = msg || '';
+      el.classList.toggle('hidden', !msg);
+    }
+    function openForm(r) {
+      byId('form-title').textContent = r ? 'Editar cliente' : 'Nuevo cliente';
+      byId('customer-id').value = (r && r.manual && r.manual.id) || '';
+      byId('customer-name').value = r ? r.name : '';
+      byId('customer-phone').value = r ? (r.phone || '') : '';
+      byId('customer-address').value = r ? ((r.manual && r.manual.address) || r.address || '') : '';
+      setFormError('');
+      openModal('form-modal');
+    }
+    byId('new-customer-btn').addEventListener('click', () => openForm(null));
+
+    byId('customer-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const id = byId('customer-id').value;
+      const name = sanitizeInput(byId('customer-name').value, 80);
+      const phoneRaw = sanitizeInput(byId('customer-phone').value, 20);
+      const address = sanitizeInput(byId('customer-address').value, 240);
+      const phone = digitsOf(phoneRaw);
+      if (!name) return setFormError('El nombre es obligatorio.');
+      if (phone && phone.length < 8) return setFormError('El teléfono debe tener al menos 8 dígitos (o déjalo vacío).');
+      if (!address) return setFormError('La dirección es obligatoria.');
+      if (!id && phone) {
+        const dup = state.manual.find((c) => phoneKey(c.phoneDigits || c.phone) === phoneKey(phone));
+        if (dup && !confirm(`Ya existe "${dup.name}" con ese teléfono. ¿Reemplazar sus datos?`)) return;
+      }
+      const submit = e.submitter || byId('customer-form').querySelector('button[type=submit]');
+      submit.disabled = true;
+      try {
+        const mm = await manualMgr();
+        if (!mm) throw new Error('Firebase no disponible');
+        await mm.upsertCustomer({ id: id || undefined, name, phone: phoneRaw, address });
+        await reloadManual();
+        closeModal('form-modal');
+      } catch (err) {
+        console.error('[Clientes] No se pudo guardar:', err);
+        setFormError(err && err.message ? err.message : 'No se pudo guardar. Revisa tu conexión.');
+      } finally {
+        submit.disabled = false;
+      }
+    });
+
+    // ── Búsqueda y filtros ─────────────────────────────────────
+    byId('search').addEventListener('input', debounce((e) => {
+      state.query = String(e.target.value || '').trim().toLowerCase();
+      renderList();
+    }, 300));
+    document.querySelectorAll('.chip[data-filter]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        state.filter = chip.getAttribute('data-filter');
+        document.querySelectorAll('.chip[data-filter]').forEach((c) => c.setAttribute('aria-pressed', c === chip ? 'true' : 'false'));
+        renderList();
+      });
+    });
+
+    // ── Carga de datos ─────────────────────────────────────────
+    function cacheManual(list) {
+      try {
+        localStorage.setItem(MANUAL_CACHE_KEY, JSON.stringify(list.map((c) => ({
+          id: c.id, name: c.name || '', phone: c.phone || c.phoneDigits || '', address: c.address || ''
+        }))));
+      } catch (_) {}
+    }
+    async function reloadManual() {
+      const mm = await manualMgr();
+      if (!mm) return;
+      state.manual = await mm.getCustomers({ limitCount: 1000 });
+      cacheManual(state.manual);
+      renderAll();
+    }
+
+    let unsubClients = null;
+    async function init() {
+      // Pintar rápido desde la caché local mientras carga Firebase
+      try {
+        const cached = JSON.parse(localStorage.getItem(MANUAL_CACHE_KEY) || '[]');
+        if (Array.isArray(cached) && cached.length) { state.manual = cached; renderAll(); }
+      } catch (_) {}
+
+      const [cm, mm] = await Promise.all([clientMgr(), manualMgr()]);
+      if (!cm || !mm) {
+        setStatus('No se pudo conectar con Firebase. Revisa tu internet y recarga.');
+        return;
+      }
+      try {
+        state.manual = await mm.getCustomers({ limitCount: 1000 });
+        cacheManual(state.manual);
+      } catch (e) {
+        console.warn('[Clientes] manual_customers:', e);
+      }
+
+      // Clientes con cuenta en tiempo real (los puntos se actualizan solos)
+      let first = true;
+      const db = await waitFor(() => window.firebaseDb && window.srWatchClients);
+      if (!db) { setStatus('No se pudo conectar con Firebase. Revisa tu internet y recarga.'); return; }
+      unsubClients = window.srWatchClients(window.firebaseDb, (list) => {
+        state.accounts = list;
+        renderAll();
+        if (first) {
+          first = false;
+          setStatus('Datos en tiempo real · Firebase');
+          creditPending(cm);
+        }
+      }, () => setStatus('No se pudieron leer las cuentas de Mi Cuenta.'));
+    }
+
+    // Acreditar un pedido una sola vez (creditedOrders en el cliente + pointsCredited en el pedido)
+    async function creditOrder(cm, order, uid) {
+      if (!order || !uid || order.pointsCredited === true || order.archived) return { added: 0 };
+      const st = String(order.status || '').toLowerCase();
+      if (st === 'cancelled' || (st !== 'delivered' && order.paid !== true)) return { added: 0 };
+      const total = Number(order.total || 0);
+      if (!(total >= 10)) return { added: 0 };
+      const added = await cm.addPointsFromPaidOrderOnce(total, uid, order.id);
+      await window.firebaseOrderManager.updateOrder(order.id, {
+        pointsCredited: true,
+        pointsAdded: Number(added || 0),
+        pointsCreditedAt: new Date().toISOString()
+      });
+      return { added: Number(added || 0), reason: added > 0 ? '' : 'already_in_client' };
+    }
+
+    // Pedidos hechos con cuenta que aún no suman puntos
+    async function creditPendingOrderPoints(cm) {
+      const orders = await loadOrders(true);
+      let credited = 0, points = 0;
+      for (const o of orders) {
+        const uid = String(o.clienteId || '').trim();
+        if (!uid || o.archived || o.pointsCredited !== false) continue; // solo pendientes; creditOrder exige pagado o entregado
+        try {
+          const res = await creditOrder(cm, o, uid);
+          if (res.added > 0) { credited++; points += res.added; }
+        } catch (e) { console.warn('[Clientes] No se acreditó', o.id, e); }
+      }
+      if (credited) await loadOrders(true);
+      return { credited, points };
+    }
+
+    async function creditPending(cm) {
+      const el = byId('stat-auto');
+      try {
+        const res = await creditPendingOrderPoints(cm);
+        el.textContent = res.credited > 0
+          ? `Al día · +${res.points.toLocaleString('es-MX')} pts de ${res.credited} pedido(s) pendientes`
+          : 'Al día · se suman al cobrar o entregar';
+      } catch (e) {
+        console.warn('[Clientes] No se pudieron revisar puntos pendientes:', e);
+        el.textContent = 'No se pudo revisar (sin conexión)';
+        el.className = 'text-sm font-semibold mt-2 text-red-300';
+      }
+    }
+
+    window.addEventListener('pagehide', () => { if (typeof unsubClients === 'function') unsubClients(); });
+
+    // ── Herramientas: CSV ──────────────────────────────────────
+    byId('bulk-import-btn').addEventListener('click', async () => {
+      const btn = byId('bulk-import-btn');
+      const statusEl = byId('bulk-import-status');
+      const lines = String(byId('bulk-import-text').value || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      if (!lines.length) return;
+      const mm = await manualMgr();
+      if (!mm) { alert('Firebase no está disponible.'); return; }
+      const start = /nombre/i.test(lines[0]) && lines[0].includes(',') ? 1 : 0;
+      const unquote = (v) => { const s = String(v || '').trim(); return /^(["']).*\1$/.test(s) ? s.slice(1, -1).trim() : s; };
+      let ok = 0, fail = 0, noAddr = 0;
+      btn.disabled = true;
+      for (let i = start; i < lines.length; i++) {
+        const parts = lines[i].split(',');
+        const name = sanitizeInput(unquote(parts[0]), 80);
+        const phone = isUnavailable(unquote(parts[1])) ? '' : sanitizeInput(unquote(parts[1]), 20);
+        const address = isUnavailable(unquote(parts.slice(2).join(','))) ? '' : sanitizeInput(unquote(parts.slice(2).join(',')), 240);
+        if (!name) { fail++; continue; }
+        if (!address) { noAddr++; fail++; continue; }
+        try { await mm.upsertCustomer({ name, phone, address }); ok++; }
+        catch (e) { console.warn('CSV:', lines[i], e); fail++; }
+        if ((ok + fail) % 10 === 0) statusEl.textContent = `Importando… ${ok} listos`;
+      }
+      btn.disabled = false;
+      statusEl.textContent = `Listo: ${ok} guardados, ${fail} con error${noAddr ? ` (${noAddr} sin dirección)` : ''}.`;
+      await reloadManual();
+    });
+
+    // ── Herramientas: JSON ─────────────────────────────────────
+    byId('export-btn').addEventListener('click', () => {
+      const data = state.manual.map((c) => ({ id: c.id, name: c.name || '', phone: c.phone || '', address: c.address || '' }));
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `clientes-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    });
+
+    byId('import-file').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        if (!Array.isArray(parsed)) throw new Error('Formato inválido');
+        const mm = await manualMgr();
+        const existing = new Set(state.manual.map((c) => phoneKey(c.phoneDigits || c.phone)).filter(Boolean));
+        let added = 0;
+        for (const c of parsed) {
+          const name = sanitizeInput(c.name, 80);
+          const phone = sanitizeInput(c.phone, 20);
+          const address = sanitizeInput(c.address, 240);
+          if (!name || !address) continue;
+          if (phoneKey(phone) && existing.has(phoneKey(phone))) continue;
+          try { await mm.upsertCustomer({ name, phone, address }); added++; } catch (err) { console.warn('JSON:', err); }
+        }
+        await reloadManual();
+        alert(`Importación lista: ${added} cliente(s) nuevos.`);
+      } catch (err) {
+        alert('No se pudo importar. Asegúrate de subir un JSON válido.');
+      } finally {
+        e.target.value = '';
+      }
+    });
+
+    byId('clear-all-btn').addEventListener('click', async () => {
+      const typed = window.prompt(`Esto borra los ${state.manual.length} clientes de la lista de Pedido manual (las cuentas y puntos NO se tocan).\nEscribe VACIAR para confirmar:`);
+      if (typed == null || String(typed).trim().toUpperCase() !== 'VACIAR') return;
+      const mm = await manualMgr();
+      for (const c of state.manual) {
+        try { await mm.deleteCustomer(c.id); } catch (err) { console.warn('Vaciar:', err); }
+      }
+      await reloadManual();
+    });
+
+    init();
+  })();
+  </script>
+</body>
+</html>
