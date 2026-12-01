@@ -31,6 +31,25 @@ function loadConfig() {
 export const CONFIG = loadConfig();
 
 /**
+ * Reemplaza texto solo en nodos de texto. Cambiar textContent de un <div>
+ * contenedor borraría todos sus hijos (botones, imágenes, formularios).
+ */
+function replaceInTextNodes(regex, replacement) {
+  if (!document.body || replacement == null) return;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const pending = [];
+  let node;
+  while ((node = walker.nextNode())) {
+    regex.lastIndex = 0;
+    if (node.nodeValue && regex.test(node.nodeValue)) pending.push(node);
+  }
+  pending.forEach(n => {
+    regex.lastIndex = 0;
+    n.nodeValue = n.nodeValue.replace(regex, replacement);
+  });
+}
+
+/**
  * Aplicar variables CSS basadas en la configuración
  */
 export function applyTheme() {
@@ -160,15 +179,7 @@ export function updateRestaurantInfo() {
   });
   
   // Reemplazar menciones hardcoded de "SR & SRA BURGER"
-  const textElements = $$('h1, h2, h3, h4, h5, h6, p, span, a, button');
-  textElements.forEach(el => {
-    if (el.textContent.includes('SR & SRA BURGER')) {
-      el.textContent = el.textContent.replace(/SR & SRA BURGER/g, CONFIG.name);
-    }
-    if (el.textContent.includes('SR SRA BURGER')) {
-      el.textContent = el.textContent.replace(/SR SRA BURGER/g, CONFIG.name);
-    }
-  });
+  replaceInTextNodes(/SR & SRA BURGER|SR SRA BURGER/g, CONFIG.name);
 }
 
 /**
@@ -224,13 +235,9 @@ export function updateContactInfo() {
   }
   
   // Reemplazar números hardcoded
-  const phoneRegex = /\+52\s*922\s*159\s*3688/g;
-  textElements = $$('p, span, a, div');
-  textElements.forEach(el => {
-    if (phoneRegex.test(el.textContent)) {
-      el.textContent = el.textContent.replace(phoneRegex, contact.phone);
-    }
-  });
+  // (antes asignaba a una variable no declarada y lanzaba ReferenceError,
+  //  lo que detenía el resto de la configuración)
+  if (contact.phone) replaceInTextNodes(/\+52\s*922\s*159\s*3688/g, contact.phone);
 }
 
 /**
@@ -303,13 +310,7 @@ export function updateBusinessHours() {
   });
   
   // Reemplazar horarios hardcoded
-  const hoursRegex = /Lunes a Domingo de 3:00 PM a 12:00 AM/g;
-  const textElements = $$('p, span, div');
-  textElements.forEach(el => {
-    if (hoursRegex.test(el.textContent)) {
-      el.textContent = el.textContent.replace(hoursRegex, hours.displayFormat);
-    }
-  });
+  replaceInTextNodes(/Lunes a Domingo de 3:00 PM a 12:00 AM/g, hours.displayFormat);
 }
 
 /**
@@ -328,18 +329,8 @@ export function updateDeliveryInfo() {
   });
   
   // Reemplazar info hardcoded
-  const radiusRegex = /12\s*km/g;
-  const costRegex = /\$8\s*por\s*km/gi;
-  const textElements = $$('p, span, div, li');
-  
-  textElements.forEach(el => {
-    if (radiusRegex.test(el.textContent)) {
-      el.textContent = el.textContent.replace(radiusRegex, `${delivery.maxRadiusKm} km`);
-    }
-    if (costRegex.test(el.textContent)) {
-      el.textContent = el.textContent.replace(costRegex, `$${delivery.costPerKm} por km`);
-    }
-  });
+  replaceInTextNodes(/\b12\s*km/g, `${delivery.maxRadiusKm} km`);
+  replaceInTextNodes(/\$8\s*por\s*km/gi, `$${delivery.costPerKm} por km`);
   
   // Ocultar sección de delivery si está deshabilitado
   if (!delivery.enabled) {

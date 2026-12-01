@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- Respaldo de imágenes rotas (Firebase Storage → /img/productos → placeholder) -->
-    <script src="/js/sr-image-fallback.js?v=2026-10-15b"></script>
+    <script src="/js/sr-image-fallback.js?v=2026-12-01a"></script>
     <meta name="robots" content="noindex, nofollow">
     <title>Control de Envíos - SR & SRA BURGER</title>
     <script src="https://cdn.tailwindcss.com"></script>
@@ -275,6 +275,10 @@
 
         .notification.error {
             background: linear-gradient(135deg, #ef4444, #dc2626);
+        }
+
+        .notification.info {
+            background: linear-gradient(135deg, #3b82f6, #2563eb);
         }
 
         .floating-stats {
@@ -593,6 +597,30 @@
         }
 
         /* Bloque de especificaciones en modo alerta */
+        /* ── Detalle para cocina (item.kitchen) ── */
+        .kd { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+        .kd-part { border: 1px solid #374151; background: #111827; border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+        .kd-part-title { font-weight: 900; font-size: 1.25rem; color: #fde047; letter-spacing: .01em; }
+        .kd-plain { color: #9ca3af; font-size: .95rem; font-style: italic; }
+        .kd-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 10px; background: #1f2937; border: 1px solid #374151; cursor: pointer; }
+        .kd-tag { flex-shrink: 0; min-width: 104px; text-align: center; font-size: .72rem; font-weight: 900; letter-spacing: .06em; padding: 4px 8px; border-radius: 999px; }
+        .kd-text { color: #f9fafb; font-weight: 700; font-size: 1.05rem; line-height: 1.3; }
+        .kd-extra .kd-tag { background: #78350f; color: #fde68a; }
+        .kd-fries .kd-tag { background: #1e3a8a; color: #bfdbfe; }
+        .kd-rings .kd-tag { background: #14532d; color: #bbf7d0; }
+        .kd-side .kd-tag { background: #4c1d95; color: #ddd6fe; }
+        .kd-sauce .kd-tag { background: #831843; color: #fbcfe8; }
+        .kd-portion .kd-tag { background: #7c2d12; color: #fed7aa; }
+        .kd-note { background: #450a0a; border-color: #b91c1c; }
+        .kd-note .kd-tag { background: #dc2626; color: #fff; }
+        .kd-note .kd-text { color: #fecaca; font-weight: 900; }
+        .kd-includes { border: 1px dashed #4b5563; border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+        .kd-includes-title { font-weight: 900; color: #e5e7eb; font-size: .95rem; }
+        .kd-row.checked { opacity: .45; text-decoration: line-through; }
+        html.kitchen-mode .kd-part-title { font-size: 1.7rem; }
+        html.kitchen-mode .kd-text { font-size: 1.45rem; }
+        html.kitchen-mode .kd-tag { font-size: .9rem; min-width: 130px; }
+
         .spec-warning {
             background: rgba(248, 113, 113, 0.16);
             border-radius: 0.75rem;
@@ -879,13 +907,17 @@
             }
         }
 
+        // Servidor local de WhatsApp de SR Burger en esta PC (puerto 3010; el 3000 es de otro negocio).
+        // Si la página la sirve ese mismo servidor, rutas relativas; si se abre desde srsburger.com, localhost:3010.
+        const WA_LOCAL_BASE = (location.port === '3010') ? '' : 'http://localhost:3010';
+
         /**
          * Envía un pedido al API local de WhatsApp.
          * Falla silenciosamente si el servidor no está disponible o WA no está configurado.
          */
         async function sendWhatsAppOrderNotification(order, forceAll = false) {
             try {
-                const resp = await fetch('/api/whatsapp/notify-order', {
+                const resp = await fetch(WA_LOCAL_BASE + '/api/whatsapp/notify-order', {
                     method : 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body   : JSON.stringify({ order, forceAll }),
@@ -916,7 +948,7 @@
             const origHTML = btn ? btn.innerHTML : '';
             if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>'; }
             try {
-                const resp = await fetch('/api/whatsapp/notify-order', {
+                const resp = await fetch(WA_LOCAL_BASE + '/api/whatsapp/notify-order', {
                     method : 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body   : JSON.stringify({ order, target }),
@@ -1362,7 +1394,47 @@
                 return `<span class="text-xs px-2 py-0.5 rounded-full border breakdown-item ${cls} ${isChecked ? 'checked' : ''}" onclick="event.stopPropagation(); toggleItemChecked('${orderId}', ${itemIndex}, '${key}')">${escapeHtml(v)}</span>`;
             }).join('')}</div>`;
         }
+        // Detalle para cocina guardado por la página (item.kitchen): se muestra tal cual, ordenado.
+        const KITCHEN_TAGS = {
+            extra:   { label: 'EXTRA',       cls: 'kd-extra' },
+            fries:   { label: 'PAPAS',       cls: 'kd-fries' },
+            rings:   { label: 'AROS',        cls: 'kd-rings' },
+            side:    { label: 'COMPLEMENTO', cls: 'kd-side' },
+            sauce:   { label: 'SALSA',       cls: 'kd-sauce' },
+            portion: { label: 'PORCIÓN',     cls: 'kd-portion' },
+            note:    { label: '⚠ NOTA',      cls: 'kd-note' }
+        };
+        function renderKitchenDetail(kitchen, orderId, itemIndex) {
+            if (!kitchen || !Array.isArray(kitchen.parts)) return '';
+            const row = (key, tag, text) => {
+                const t = KITCHEN_TAGS[tag] || { label: '', cls: '' };
+                const checked = isItemChecked(orderId, itemIndex, key);
+                return `<div class="kd-row ${t.cls} breakdown-item ${checked ? 'checked' : ''}" onclick="event.stopPropagation(); toggleItemChecked('${orderId}', ${itemIndex}, '${key}')">
+                    <span class="kd-tag">${t.label}</span><span class="kd-text">${escapeHtml(text)}</span></div>`;
+            };
+            const parts = kitchen.parts.map((part, pi) => {
+                const lines = Array.isArray(part.lines) ? part.lines : [];
+                // Orden fijo para cocina: porción, extras, papas, aros, salsa, complementos, notas
+                const order = ['portion', 'extra', 'fries', 'rings', 'sauce', 'side', 'note'];
+                const sorted = lines.map((l, li) => ({ ...l, li })).sort((a, b) => order.indexOf(a.k) - order.indexOf(b.k));
+                const multi = kitchen.parts.length > 1;
+                return `<div class="kd-part">
+                    ${multi ? `<div class="kd-part-title">${escapeHtml(part.icon || '🍔')} ${escapeHtml(part.title || '')}</div>` : ''}
+                    ${sorted.length ? sorted.map((l) => row(`kd_${pi}_${l.li}`, l.k, l.t)).join('') : (multi ? '<div class="kd-plain">Sin cambios (como viene en el menú)</div>' : '')}
+                </div>`;
+            }).join('');
+            const includes = Array.isArray(kitchen.includes) && kitchen.includes.length
+                ? `<div class="kd-includes"><div class="kd-includes-title">📦 INCLUYE EL COMBO</div>${kitchen.includes.map((t, i) => row(`kd_inc_${i}`, /aros/i.test(t) ? 'rings' : (/papas/i.test(t) ? 'fries' : 'side'), t)).join('')}</div>`
+                : '';
+            const sauce = kitchen.sauce ? `<div class="kd-includes">${row('kd_sauce', 'sauce', kitchen.sauce)}</div>` : '';
+            const note = kitchen.note ? row('kd_note', 'note', kitchen.note) : '';
+            return `<div class="kd">${parts}${includes}${sauce}${note}</div>`;
+        }
+
         function renderItemBreakdown(item, orderId, itemIndex) {
+            if (item && item.kitchen && Array.isArray(item.kitchen.parts)) {
+                return renderKitchenDetail(item.kitchen, orderId, itemIndex);
+            }
             const c = String(item.customizations || '').trim();
 
             // Sin customizaciones: mostrar al menos el checklist del combo si aplica
@@ -1777,7 +1849,7 @@
                                                 <div class="min-w-0 flex-1">
                                                     <div class="item-title">${Number(item.quantity || 1)}x ${escapeHtml(item.name || '')}${(() => { const g = getItemGramaje(item.name); return g ? ` <span class="text-xs font-bold text-orange-400 ml-1">(${g})</span>` : ''; })()}</div>
                                                     <div class="checkmark"><i class="fas fa-check"></i></div>
-                                                    ${(item.specifications && !shouldInlineSpecs) ? `<div class=\"mt-1 text-sm md:text-base text-red-400 font-extrabold spec-warning\">${escapeHtml(formatSpecificationsForDisplay(item.specifications))}</div>` : ''}
+                                                    ${(item.specifications && !shouldInlineSpecs && !(item.kitchen && item.kitchen.parts)) ? `<div class=\"mt-1 text-sm md:text-base text-red-400 font-extrabold spec-warning\">${escapeHtml(formatSpecificationsForDisplay(item.specifications))}</div>` : ''}
                                                     <div class="breakdown" onclick="event.stopPropagation()">${renderItemBreakdown(item, order.id, itemIndex)}</div>
                                                 </div>
                                                 <div class="text-right whitespace-nowrap">
@@ -3406,6 +3478,47 @@
             cancelDelete();
         }
 
+        // Acreditar puntos al cliente cuando el pedido se marca ENTREGADO (1 punto por cada $10).
+        // Lo hace el servidor (api/credit-points.js); es idempotente, así que no duplica puntos.
+        async function creditPointsOnDelivered(orderId) {
+            const canCallApi = (location && (location.protocol === 'http:' || location.protocol === 'https:'));
+            if (!canCallApi) return;
+            const doRequest = async (key) => {
+                const r = await fetch('/api/credit-points', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(key ? { 'x-admin-key': key } : {})
+                    },
+                    body: JSON.stringify({ orderId })
+                });
+                const data = await r.json().catch(() => ({}));
+                return { status: r.status, ok: r.ok, data };
+            };
+            try {
+                let apiRes = await doRequest(localStorage.getItem('sr_admin_key') || '');
+                if (apiRes.status === 401) {
+                    const entered = prompt('Clave admin requerida para acreditar puntos (ADMIN_KEY):');
+                    const key = (entered || '').trim();
+                    if (!key) return;
+                    localStorage.setItem('sr_admin_key', key);
+                    apiRes = await doRequest(key);
+                }
+                if (!apiRes.ok || !apiRes.data || apiRes.data.ok !== true) {
+                    throw new Error((apiRes.data && apiRes.data.error) || 'No se pudieron acreditar los puntos');
+                }
+                const { pointsAdded, reason } = apiRes.data;
+                if (reason === 'ok' && pointsAdded > 0) {
+                    showNotification(`+${pointsAdded} puntos acreditados al cliente`, 'success');
+                } else if (reason === 'missing_clienteId' || reason === 'client_not_found') {
+                    showNotification('Pedido sin cuenta de cliente: no se acreditaron puntos', 'info');
+                }
+            } catch (error) {
+                console.error('Error al acreditar puntos:', error);
+                showNotification('El pedido se entregó, pero no se pudieron acreditar los puntos', 'error');
+            }
+        }
+
         // Actualizar estado de orden
         function updateOrderStatus(orderId, newStatus) {
             const orderIndex = orders.findIndex(o => o.id === orderId);
@@ -3427,8 +3540,9 @@
 
                 if (window.firebaseOrderManager) {
                     window.firebaseOrderManager.updateOrder(orderId, payload)
-                        .then(() => {
+                        .then(async () => {
                             showNotification('Pedido marcado como entregado', 'success');
+                            await creditPointsOnDelivered(orderId);
                         })
                         .catch((error) => {
                             console.error('Error al marcar entregado:', error);
@@ -3764,9 +3878,14 @@
         const label = document.getElementById('wa-status-label');
         if (!dot) return;
 
+        // WhatsApp solo corre en el servidor local (puerto 3010), no en Vercel:
+        // consultar el mismo servidor al que se envían las notificaciones.
+        const WA_STATUS_URL = ((location.port === '3010') ? '' : 'http://localhost:3010') + '/api/whatsapp/status';
+
         async function checkWA() {
+            if (document.hidden) return;
             try {
-                const r = await fetch('/api/whatsapp/status');
+                const r = await fetch(WA_STATUS_URL, { cache: 'no-store' });
                 if (!r.ok) throw new Error();
                 const j = await r.json();
                 if (j.connected) {
@@ -3784,11 +3903,14 @@
                 }
             } catch (_) {
                 dot.style.background = '#6b7280';
+                dot.title = 'Servidor de WhatsApp apagado (abre el lanzador en la computadora)';
+                if (label) label.textContent = 'WA';
             }
         }
 
         checkWA();
-        setInterval(checkWA, 10000);
+        setInterval(checkWA, 15000);
+        document.addEventListener('visibilitychange', checkWA);
     })();
     </script>
 </body>

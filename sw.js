@@ -6,7 +6,7 @@
  * Versiona el cache incrementando CACHE_VERSION al desplegar cambios.
  */
 
-const CACHE_VERSION = 'sr-v10';
+const CACHE_VERSION = 'sr-v36';
 const STATIC_CACHE  = `${CACHE_VERSION}-static`;
 const IMAGE_CACHE   = `${CACHE_VERSION}-images`;
 
@@ -22,6 +22,7 @@ const PRECACHE_URLS = [
   '/js/sr-auth-modal.js',
   '/js/sr-shell.js',
   '/js/sr-image-fallback.js',
+  '/js/sr-guest-address.js',
   '/styles/sr-ui.css',
   '/styles/variables.css',
 ];

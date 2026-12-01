@@ -1,0 +1,71 @@
+/* ══════════════════════════════════════════════════════════════════════
+   Tema amarillo para "Mi cuenta" (cliente.html) — igual que la página principal.
+   Fondo amarillo del logo, header negro con borde rojo, tarjetas negras
+   (como la franja de ofertas) y botones rojos. Se carga al final del <head>.
+   ══════════════════════════════════════════════════════════════════════ */
+
+:root {
+  --sr-yellow: #ffd23f;
+  --sr-yellow-deep: #f5b400;
+  --sr-black: #161211;
+  --sr-card: #1f1a16;
+  --sr-ink: #2b2118;
+  --sr-red: #e2231a;
+  --sr-red-dark: #b8150f;
+
+  /* Tokens de cliente.html → paleta del logo */
+  --cl-bg: var(--sr-yellow);
+  --cl-surface: var(--sr-card);
+  --cl-border: rgba(255, 255, 255, 0.06);
+  --cl-primary: var(--sr-red);
+  --cl-primary2: var(--sr-red-dark);
+  --cl-gold: var(--sr-yellow);
+}
+
+html { background: var(--sr-yellow); }
+body {
+  background: var(--sr-yellow) !important;
+  background-image: radial-gradient(120% 60% at 85% -10%, #fff3b0 0%, transparent 55%) !important;
+}
+
+/* Header negro con borde rojo (como la página principal) */
+body > header {
+  background: var(--sr-black) !important;
+  border-bottom: 4px solid var(--sr-red) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+body > header span[style*="--cl-primary"] { color: var(--sr-yellow) !important; }
+
+/* Tarjetas: sólidas y con sombra cálida sobre el amarillo */
+.c2 {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: 0 14px 34px rgba(90, 55, 0, 0.28);
+}
+
+/* Botones primarios: rojo del moño con "escalón" */
+.c2-btn {
+  box-shadow: 0 5px 0 var(--sr-red-dark), 0 10px 22px rgba(184, 21, 15, 0.3) !important;
+}
+.c2-btn:hover:not(:disabled) { box-shadow: 0 7px 0 var(--sr-red-dark), 0 14px 28px rgba(184, 21, 15, 0.35) !important; }
+.c2-btn:active:not(:disabled) { transform: translateY(3px) !important; box-shadow: 0 2px 0 var(--sr-red-dark) !important; }
+.c2-inp:focus { box-shadow: 0 0 0 3px rgba(226, 35, 26, 0.22) !important; }
+
+/* Texto que va directo sobre el fondo amarillo (fuera de tarjetas) */
+#dash-nombre { color: var(--sr-black) !important; }
+#dashboard > .flex p.text-slate-600 { color: rgba(22, 18, 17, 0.6) !important; }
+#logout-btn { background: var(--sr-black) !important; color: #fff !important; border-color: transparent !important; }
+#logout-btn i { color: var(--sr-yellow) !important; }
+
+/* Barra fija del carrito (móvil) */
+#client-sticky-cart, .sr-sticky-cart { background: var(--sr-black) !important; }
+
+/* Toast */
+[role="status"].bg-gray-900 { background: var(--sr-black) !important; border: 2px solid var(--sr-yellow); }
+
+/* Aviso "10% OFF en tu primera compra": fondo negro para que se lea sobre el amarillo */
+#auth-section > div:first-child {
+  background: var(--sr-black) !important;
+  border-color: var(--sr-red) !important;
+}

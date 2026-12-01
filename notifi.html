@@ -134,6 +134,31 @@
   <!-- ── Main ────────────────────────────────────────────────────────────── -->
   <main class="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
 
+    <!-- Servidor local de WhatsApp apagado (se muestra si no responde http://localhost:3010) -->
+    <div id="server-offline" class="hidden card rounded-3xl p-5 sm:p-6 border border-amber-500/40 bg-amber-500/10">
+      <div class="flex flex-col sm:flex-row sm:items-center gap-4">
+        <div class="w-12 h-12 rounded-2xl bg-amber-500/20 flex items-center justify-center shrink-0">
+          <i class="fas fa-desktop text-amber-300 text-xl"></i>
+        </div>
+        <div class="flex-1 min-w-0">
+          <p class="font-bold text-amber-200 text-lg">El servidor de WhatsApp está apagado en esta PC</p>
+          <p class="text-sm text-amber-100/80 mt-1">Inícialo y el código QR aparecerá aquí solo. <span id="server-offline-wait" class="hidden font-semibold">Esperando a que encienda…</span></p>
+        </div>
+        <a id="start-server-btn" href="srburger://iniciar" class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-gray-900 font-extrabold whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-white">
+          <i class="fas fa-power-off"></i> Iniciar servidor
+        </a>
+      </div>
+      <details class="mt-4 text-sm text-amber-100/80">
+        <summary class="cursor-pointer font-semibold text-amber-200">¿El botón no hace nada?</summary>
+        <ol class="list-decimal ml-5 mt-2 space-y-1">
+          <li>Una sola vez: en la carpeta del proyecto da doble clic a <b>instalar-lanzador.bat</b>.</li>
+          <li>Vuelve aquí y toca <b>Iniciar servidor</b>. El navegador preguntará si abrir el lanzador: marca «Permitir siempre» y acepta.</li>
+          <li>Se abrirá una ventana negra (CMD) con el servidor. No la cierres mientras uses WhatsApp.</li>
+          <li>Si el navegador pide permiso para «acceder a dispositivos de tu red local», acéptalo.</li>
+        </ol>
+      </details>
+    </div>
+
     <!-- Título -->
     <div>
       <h1 class="font-poppins text-2xl sm:text-3xl font-bold">Notificaciones de Pedidos</h1>
@@ -382,6 +407,32 @@
   <!-- ── Scripts ─────────────────────────────────────────────────────────── -->
   <script>
   (() => {
+    // ── Servidor local de WhatsApp ────────────────────────────────────────
+    // Si esta página la sirve el propio servidor (puerto 3010), usar rutas relativas.
+    // Si se abre desde srsburger.com, hablar con el servidor de esta PC en localhost:3010.
+    // (Puerto propio de SR Burger: el 3000 es del servidor de WhatsApp de otro negocio.)
+    const WA_BASE = (location.port === '3010') ? '' : 'http://localhost:3010';
+    const offlineCard = document.getElementById('server-offline');
+    const offlineWait = document.getElementById('server-offline-wait');
+    let serverOnline = null;
+    function setServerOnline(on) {
+      if (serverOnline === on) return;
+      serverOnline = on;
+      offlineCard.classList.toggle('hidden', on);
+      if (on) offlineWait.classList.add('hidden');
+    }
+    document.getElementById('start-server-btn').addEventListener('click', () => {
+      offlineWait.classList.remove('hidden');
+      // Si en 10 s no enciende, el enlace srburger:// probablemente no está instalado: mostrar ayuda
+      setTimeout(() => {
+        if (!serverOnline) {
+          const help = offlineCard.querySelector('details');
+          if (help) help.open = true;
+          offlineWait.textContent = 'No respondió. Revisa los pasos de abajo.';
+        }
+      }, 10000);
+    });
+
     // ── Tema ──────────────────────────────────────────────────────────────
     document.getElementById('theme-btn').addEventListener('click', () => {
       const isDark = document.documentElement.classList.toggle('dark');
@@ -523,7 +574,7 @@
 
     async function loadConfig() {
       try {
-        const r = await fetch('/api/whatsapp/config');
+        const r = await fetch(WA_BASE + '/api/whatsapp/config');
         const j = await r.json();
         if (j.ok && j.config) {
           const c = j.config;
@@ -546,7 +597,9 @@
 
     // ── SSE: eventos en tiempo real ───────────────────────────────────────
     function connectSSE() {
-      const es = new EventSource('/api/whatsapp/events');
+      const es = new EventSource(WA_BASE + '/api/whatsapp/events');
+
+      es.onopen = () => { setServerOnline(true); loadConfig(); };
 
       es.addEventListener('qr', (e) => {
         const { qrDataUrl } = JSON.parse(e.data);
@@ -572,9 +625,11 @@
       });
 
       es.onerror = () => {
-        // Si el servidor cae, intentar reconectar SSE en 5s
+        // Servidor apagado o caído: mostrar aviso y reintentar cada 3 s
         es.close();
-        setTimeout(connectSSE, 5000);
+        setServerOnline(false);
+        applyDisconnectedUI();
+        setTimeout(connectSSE, 3000);
       };
     }
 
@@ -589,7 +644,7 @@
       groupsLoading.classList.remove('hidden');
 
       try {
-        const r = await fetch('/api/whatsapp/groups');
+        const r = await fetch(WA_BASE + '/api/whatsapp/groups');
         const j = await r.json();
         groupsLoading.classList.add('hidden');
 
@@ -649,7 +704,7 @@
 
     async function selectGroup(id, name) {
       try {
-        const r = await fetch('/api/whatsapp/set-group', {
+        const r = await fetch(WA_BASE + '/api/whatsapp/set-group', {
           method : 'POST',
           headers: { 'Content-Type': 'application/json' },
           body   : JSON.stringify({ groupId: id, groupName: name, type: activeTab }),
@@ -721,7 +776,7 @@
       testBtn.disabled = true;
       testBtn.innerHTML = '<i class="fas fa-circle-notch spinner mr-2"></i>Enviando…';
       try {
-        const r = await fetch('/api/whatsapp/send-test', { method: 'POST' });
+        const r = await fetch(WA_BASE + '/api/whatsapp/send-test', { method: 'POST' });
         const j = await r.json();
         if (!j.ok) throw new Error(j.error);
         addLog('📤', 'Mensaje de prueba enviado al grupo Cocina', 'text-blue-400');
@@ -737,7 +792,7 @@
       testDeliveryBtn.disabled = true;
       testDeliveryBtn.innerHTML = '<i class="fas fa-circle-notch spinner mr-2"></i>Enviando…';
       try {
-        const r = await fetch('/api/whatsapp/send-test-delivery', { method: 'POST' });
+        const r = await fetch(WA_BASE + '/api/whatsapp/send-test-delivery', { method: 'POST' });
         const j = await r.json();
         if (!j.ok) throw new Error(j.error);
         addLog('🛵', 'Mensaje de prueba enviado al grupo Repartidores', 'text-blue-400');
@@ -752,7 +807,7 @@
     // ── Logout ────────────────────────────────────────────────────────────
     logoutBtn.addEventListener('click', async () => {
       if (!confirm('¿Cerrar sesión de WhatsApp? Tendrás que escanear el QR de nuevo.')) return;
-      await fetch('/api/whatsapp/logout', { method: 'DELETE' });
+      await fetch(WA_BASE + '/api/whatsapp/logout', { method: 'DELETE' });
       addLog('🚪', 'Sesión de WhatsApp cerrada', 'text-yellow-400');
     });
 
@@ -800,7 +855,7 @@
 
     async function loadContacts() {
       try {
-        const r = await fetch('/api/whatsapp/contacts');
+        const r = await fetch(WA_BASE + '/api/whatsapp/contacts');
         const j = await r.json();
         if (j.ok) {
           allContacts = j.contacts || [];
@@ -862,7 +917,7 @@
           const phone = btn.dataset.phone;
           const role  = btn.dataset.role;
           try {
-            const r = await fetch('/api/whatsapp/remove-contact', {
+            const r = await fetch(WA_BASE + '/api/whatsapp/remove-contact', {
               method: 'DELETE',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ phone, role }),
@@ -884,7 +939,7 @@
           btn.innerHTML = '<i class="fas fa-circle-notch spinner text-xs"></i>';
           btn.disabled = true;
           try {
-            const r = await fetch('/api/whatsapp/send-test-contact', {
+            const r = await fetch(WA_BASE + '/api/whatsapp/send-test-contact', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ phone }),
@@ -918,7 +973,7 @@
       addContactBtn.disabled = true;
       addContactBtn.innerHTML = '<i class="fas fa-circle-notch spinner mr-1"></i>Agregando…';
       try {
-        const r = await fetch('/api/whatsapp/add-contact', {
+        const r = await fetch(WA_BASE + '/api/whatsapp/add-contact', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ phone, name: name || phone, role }),

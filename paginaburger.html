@@ -4,7 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0, minimum-scale=1.0, user-scalable=yes, viewport-fit=cover, shrink-to-fit=no">
     <!-- Respaldo de imágenes rotas (Firebase Storage → /img/productos → placeholder) -->
-    <script src="/js/sr-image-fallback.js?v=2026-10-15b"></script>
+    <script src="/js/sr-image-fallback.js?v=2026-12-01a"></script>
+    <!-- Horario automático (hora de México): abre/cierra la tienda y bloquea pedidos fuera de horario -->
+    <script src="/js/sr-horario.js?v=2026-10-17a"></script>
     <title>SR & SRA BURGER - ¡Hechas con Pasión!</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='0.9em' font-size='90'>🍔</text></svg>">
 
@@ -32,10 +34,8 @@
         // Apply initial theme ASAP to avoid flash
         (function () {
             const key = 'sr_theme';
-            const stored = localStorage.getItem(key);
-            // Por defecto usar siempre oscuro si no hay preferencia guardada
-            const useDark = stored ? stored === 'dark' : true;
-            document.documentElement.classList.toggle('dark', useDark);
+            // Tema amarillo único (oct 2026): la página pública siempre va en claro
+            document.documentElement.classList.remove('dark');
         })();
 
         // SKILL-04: Silenciar console.log/warn/info en producción para no desperdiciar CPU
@@ -2718,6 +2718,8 @@
             }
         }
     </style>
+    <!-- Tema amarillo con los colores del logo (debe ir al final para sobrescribir) -->
+    <link rel="stylesheet" href="styles/sr-tema-amarillo.css?v=2026-10-21e">
 </head>
 <body class="bg-gray-50 text-gray-800 dark:bg-gray-950 dark:text-gray-100">
 
@@ -2872,6 +2874,11 @@
         <div class="absolute inset-0 bg-black/10"></div>
         <div class="container mx-auto px-4 sm:px-6 lg:px-8 text-center relative z-10">
             <div class="max-w-4xl mx-auto">
+                <div data-sr-horario class="sr-horario-pill" role="status" aria-live="polite">
+                    <span class="sr-horario-dot" aria-hidden="true"></span>
+                    <span data-sr-horario-label>Consultando horario…</span>
+                </div>
+                <img src="/img/productos/Premium.webp" alt="" aria-hidden="true" width="800" height="800" class="sr-hero-burger" fetchpriority="high" decoding="async">
                 <h1 class="text-3xl sm:text-5xl md:text-7xl lg:text-8xl font-extrabold font-poppins leading-tight mb-4 sm:mb-6 text-white drop-shadow-2xl">
                     Hechas con <span class="text-transparent bg-clip-text bg-gradient-to-r from-yellow-300 to-orange-400">Pasión</span>,<br>
                     Devoradas con <span class="text-transparent bg-clip-text bg-gradient-to-r from-yellow-300 to-orange-400">Amor</span>.
@@ -2904,12 +2911,13 @@
                         </label>
                     </div>
                 </div>
+                <p class="sr-horario-text"><i class="fas fa-clock" aria-hidden="true"></i> Martes a viernes 6 PM – 9:50 PM · Sábado y domingo 4 PM – 9:50 PM · Lunes descansamos</p>
                 <!-- Mensajes informativos para tipo de entrega (sin mapas) -->
                 <div class="mt-4 px-4">
                     <div class="max-w-2xl mx-auto bg-white/90 dark:bg-slate-900/80 backdrop-blur-sm border border-yellow-200 dark:border-white/10 rounded-2xl p-4 shadow-sm text-sm text-gray-800 dark:text-slate-100" id="hero-delivery-info">
                         <p class="font-semibold mb-1">🚗 Envío a domicilio</p>
                         <p>
-                            El envío se calcula automáticamente a <strong>$8 por KM</strong> (máximo <strong>12 km</strong>, redondeo al entero más cercano).
+                            Envío <strong>GRATIS</strong> a menos de 1 km · <strong>$20</strong> de 1 a 2 km · <strong>$40</strong> de 2 a 3 km · desde 3 km <strong>$40 + $7.50 por km extra</strong> (máx. 12 km).
                             Si ya tienes tu ubicación guardada en <strong>Mi cuenta</strong>, se usará al ordenar.
                         </p>
                     </div>
@@ -2924,6 +2932,24 @@
     </section>
 
     
+
+    <!-- Ofertas de la semana (js/sr-ofertas.js) -->
+    <section id="ofertas" aria-labelledby="sr-ofertas-title">
+        <div class="container mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="sr-offers-head">
+                <div>
+                    <span class="sr-offers-kicker">🔥 Ofertas</span>
+                    <h2 id="sr-ofertas-title" class="sr-offers-title">Ahorra en tu pedido</h2>
+                    <p id="sr-ofertas-sub" class="sr-offers-sub">De martes a viernes hay una promo distinta cada día.</p>
+                </div>
+                <div class="sr-offers-arrows">
+                    <button type="button" class="sr-offers-arrow" data-offers-scroll="-1" aria-label="Ofertas anteriores"><i class="fas fa-chevron-left"></i></button>
+                    <button type="button" class="sr-offers-arrow" data-offers-scroll="1" aria-label="Más ofertas"><i class="fas fa-chevron-right"></i></button>
+                </div>
+            </div>
+            <div id="sr-ofertas-list" class="sr-offers-list"></div>
+        </div>
+    </section>
 
     <!-- Sticky category navigation bar (se puebla dinámicamente por JS) -->
     <nav id="category-sticky-nav" class="hidden">
@@ -2945,16 +2971,6 @@
                 <p class="text-lg text-gray-500 dark:text-gray-400 max-w-2xl mx-auto leading-relaxed">
                     Ingredientes frescos y premium para una experiencia única en cada bocado.
                 </p>
-            </div>
-            <div id="menu-gate" class="max-w-3xl mx-auto mb-8">
-                <div class="p-8 rounded-3xl border border-white/10 bg-white/5 backdrop-blur-md text-center shadow-sm">
-                    <div class="text-5xl mb-4">🔥</div>
-                    <h2 class="text-2xl md:text-3xl font-extrabold tracking-tight">Ver Menú</h2>
-                    <p class="mt-2 text-gray-500 dark:text-gray-400">Toca para ver las categorías y empezar tu pedido.</p>
-                    <button id="show-menu-btn" type="button" class="mt-6 inline-flex items-center justify-center gap-2 px-8 py-3.5 rounded-2xl bg-green-600 text-white font-bold text-base hover:bg-green-700 hover:-translate-y-0.5 active:scale-[0.98] transition-all shadow-lg hover:shadow-xl">
-                        <i class="fas fa-utensils"></i> Mostrar menú
-                    </button>
-                </div>
             </div>
 
             <div id="menu-categories" class="space-y-20"></div>
@@ -3261,7 +3277,7 @@
                     <div class="px-4 sm:px-6 pb-5 text-gray-600 dark:text-slate-300/80 text-sm sm:text-base">
                         No necesitas iniciar sesión para hacer un pedido.
                         Pero sí necesitas iniciar sesión en “Mi cuenta” para guardar tu dirección y para ganar puntos.
-                        Los puntos se suman automáticamente cuando compras con la sesión iniciada (aprox. 1 punto por cada $10).
+                        Los puntos se suman automáticamente cuando recibes tu pedido, si compraste con la sesión iniciada (1 punto por cada $10).
                     </div>
                 </details>
             </div>
@@ -3523,28 +3539,25 @@
                         <div id="location-section" class="checkout-panel hidden p-3 rounded-xl border bg-white/70">
                             <div class="space-y-2">
                                 <div id="saved-addresses-section">
-                                    <label for="saved-address-select" class="block font-medium mb-2 text-sm">
-                                        <i class="fas fa-map-marker-alt text-red-500 mr-1"></i>Selecciona tu dirección guardada:
-                                    </label>
-                                    <select id="saved-address-select" class="w-full p-2 border rounded-lg text-sm bg-white/70">
+                                    <p class="sr-addr-heading"><i class="fas fa-location-dot" aria-hidden="true"></i>¿A dónde te lo llevamos?</p>
+                                    <!-- El select queda oculto: las tarjetas (#sr-address-cards) lo controlan -->
+                                    <select id="saved-address-select" class="sr-only" tabindex="-1" aria-hidden="true">
                                         <option value="__select__" selected>Selecciona una dirección…</option>
                                     </select>
+                                    <div id="sr-address-cards" class="sr-addr-list" role="radiogroup" aria-label="Dirección de entrega"></div>
                                     <div id="delivery-address-error" class="mt-1 text-xs text-red-600 hidden"></div>
                                     <div id="saved-addresses-hint" class="text-[11px] text-gray-500 mt-1"></div>
-                                    <a id="manage-addresses-btn" href="cliente.html" class="mt-2 inline-flex items-center justify-center w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 rounded-lg text-sm">
-                                        <i class="fas fa-user mr-2"></i>
-                                        Agregar / editar direcciones (Mi cuenta)
+                                    <a id="manage-addresses-btn" href="cliente.html" class="sr-addr-add">
+                                        <i class="fas fa-plus" aria-hidden="true"></i>
+                                        Agregar o editar direcciones
                                     </a>
-
-                                    <div class="mt-3 text-xs text-gray-600">
-                                        <strong>Dirección seleccionada:</strong>
-                                    </div>
-                                    <div id="selected-address" class="text-sm text-gray-800">—</div>
+                                    <!-- Lo sigue usando displaySelectedAddress(); la tarjeta seleccionada ya lo muestra -->
+                                    <div id="selected-address" class="hidden">—</div>
                                 </div>
                             </div>
                             <p id="maps-help-text" class="text-xs text-gray-700 mt-3 p-3 bg-yellow-50/30 backdrop-blur-sm border border-yellow-200 rounded">
                                 <i class="fas fa-info-circle mr-1 text-yellow-500"></i>
-                                El envío se calcula a 8 pesos por KM (máximo 12 km, redondeo al entero más cercano). El costo se guarda en tu cuenta.
+                                Envío gratis a menos de 1 km · $20 de 1 a 2 km · $40 de 2 a 3 km · desde 3 km $40 + $7.50 por km extra (máx. 12 km).
                             </p>
 
                             <div id="delivery-live-info" class="text-xs text-gray-700 mt-2 p-3 bg-white/60 backdrop-blur-sm border border-gray-200 rounded hidden"></div>
@@ -4397,7 +4410,7 @@
                     </h4>
                     <ul class="list-disc ml-6 text-blue-700">
                         <li class="mb-1">El área de entrega a domicilio está limitada a un máximo de 12 km desde nuestra ubicación en Coahuila 36, 10 de Mayo, Minatitlán, Veracruz.</li>
-                        <li class="mb-1">El costo de envío se calcula a $8 por KM (redondeo al entero más cercano).</li>
+                        <li class="mb-1">Envío: gratis a menos de 1 km · $20 de 1 a 2 km · $40 de 2 a 3 km · desde 3 km $40 + $7.50 por km extra (máx. 12 km).</li>
                         <li class="mb-1">Horario de atención: Lunes a Domingo de 3:00 PM a 12:00 AM.</li>
                         <li>Para cualquier duda adicional, contáctanos por WhatsApp o llama al 922 159 3688.</li>
                     </ul>
@@ -4471,7 +4484,9 @@
             })();
         </script>
         <!-- SKILL-01: defer — no bloquea el parser HTML; el script corre tras DOMContentLoaded -->
-        <script src="js/script.js.backup?v=2026-10-15a" defer></script>
+        <script src="js/sr-guest-address.js?v=2026-10-21e" defer></script>
+        <script src="js/script.js.backup?v=2026-10-21e" defer></script>
+        <script src="js/sr-ofertas.js?v=2026-10-17b" defer></script>
 
         <!-- UX enhancements: sticky category nav, cart badge pop, checkout prefill -->
         <script>
@@ -4506,7 +4521,10 @@
                         pill.textContent = label;
                         pill.setAttribute('aria-label', 'Ir a ' + label);
                         pill.addEventListener('click', () => {
-                            sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            // Buscar la sección al hacer clic: el menú se vuelve a dibujar cuando llegan
+                            // los cambios de Firebase y las referencias anteriores quedan desconectadas.
+                            const target = document.querySelector('.category-section[data-category="' + CSS.escape(label) + '"]') || sec;
+                            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
                             container.querySelectorAll('.cat-nav-pill').forEach(p => p.classList.remove('is-active'));
                             pill.classList.add('is-active');
                         });
@@ -4531,8 +4549,21 @@
                     }, { rootMargin: '-20% 0px -70% 0px', threshold: 0 });
 
                     sections.forEach(sec => observer.observe(sec));
+                    nav._srObserver && nav._srObserver.disconnect();
+                    nav._srObserver = observer;
                 };
                 waitForCategories(0);
+
+                // Reconstruir la barra cuando el menú se vuelve a dibujar (overrides de Firebase)
+                const menuRoot = document.getElementById('menu-categories');
+                if (menuRoot && !nav._srRebuildBound) {
+                    nav._srRebuildBound = true;
+                    let t = null;
+                    new MutationObserver(() => {
+                        clearTimeout(t);
+                        t = setTimeout(() => waitForCategories(0), 250);
+                    }).observe(menuRoot, { childList: true });
+                }
             }
 
             /* ─── 2. Sticky nav scroll shadow ───────────────────────────────────── */
@@ -4680,8 +4711,6 @@
         <!-- SPA Performance Router: transiciones, prefetch, skeleton screens -->
         <script src="js/spa-router.js"></script>
 
-        <!-- Chatbot flotante Burgy -->
-        <script src="js/sr-chatbot.js" defer></script>
 
 </body>
 </html>
