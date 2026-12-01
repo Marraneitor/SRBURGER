@@ -753,6 +753,7 @@
     </div>
 
     <!-- Firebase Configuration -->
+    <script src="js/sr-wa-tools.js?v=2026-12-01a"></script>
     <script type="module" src="js/firebase-config.js"></script>
     
     <script>
@@ -1831,6 +1832,8 @@
                                 </div>
                             </div>
 
+                            ${typeof renderWaBotPanel === 'function' ? renderWaBotPanel(order) : ''}
+
                             <!-- Order Items -->
                             <div class="mb-4 order-products">
                                 <h4 class="font-semibold text-gray-100 mb-2">
@@ -2035,7 +2038,11 @@
             const locationButton = `
                 <button onclick="viewLocation('${order.id}')" class="btn-primary w-full action-button kitchen-action-btn">
                     <i class="fas fa-location-dot mr-2"></i>
-                    Ver ubicación
+                    Ver en Maps
+                </button>
+                <button data-wa-ticket-btn="${order.id}" onclick="sendVirtualTicket('${order.id}')" class="w-full kitchen-action-btn" style="background:linear-gradient(135deg,#F59E0B,#D97706);color:#fff;border:none;border-radius:12px;padding:0.75rem 0.5rem;font-weight:700;cursor:pointer;transition:all 0.2s;">
+                    <i class="fas fa-receipt mr-2"></i>
+                    Enviar ticket
                 </button>
             `;
 

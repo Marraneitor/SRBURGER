@@ -245,6 +245,7 @@ class WhatsAppService extends EventEmitter {
           // Limpiar nombres de chat que quedaron como el propio operador
           try { this._cleanupSelfNamedChats(this.sock.user?.name || ''); } catch (_) {}
           this.emit('connected', { phoneNumber: this.phoneNumber });
+          try { this.getOrderBot(); } catch (_) {}
           console.log(`✅ [WhatsApp] Conectado como +${this.phoneNumber}`);
         }
 
@@ -646,7 +647,12 @@ class WhatsAppService extends EventEmitter {
 
   async _handleIncomingMessage(m) {
     if (!m || !m.message) return;
-    const remoteJid = m.key?.remoteJid || '';
+    let remoteJid = m.key?.remoteJid || '';
+    // Baileys 7: algunos chats llegan como @lid; usar el número real si viene en el mensaje
+    if (remoteJid.endsWith('@lid')) {
+      const alt = m.key?.remoteJidAlt || m.key?.senderPn || '';
+      if (this._isIndividualJid(alt)) remoteJid = alt;
+    }
     if (!this._isIndividualJid(remoteJid)) return; // solo chats 1-a-1
     const isFromMe = !!m.key.fromMe;
 
@@ -671,11 +677,16 @@ class WhatsAppService extends EventEmitter {
     };
     this._pushMessage(chat, msg);
 
-    // Auto-bot (solo para mensajes entrantes, no propios)
-    if (!isFromMe) {
-      try { await this._maybeAutoReply(chat, text); }
-      catch (e) { console.error('[WA bot] Error auto-respuesta:', e.message); }
+    // Bot de pedidos (services/wa-order-bot.js). Si está apagado, queda el bot de palabras clave.
+    const orderBot = this.getOrderBot();
+    if (isFromMe) {
+      if (orderBot) orderBot.onOwnMessage(chat, m);
+      return;
     }
+    try {
+      const handled = orderBot ? await orderBot.handle(chat, m, text) : false;
+      if (!handled) await this._maybeAutoReply(chat, text);
+    } catch (e) { console.error('[WA bot] Error auto-respuesta:', e.message); }
   }
 
   _extractText(message) {
@@ -725,6 +736,21 @@ class WhatsAppService extends EventEmitter {
       console.warn('[WA] No se pudo descargar imagen:', e.message);
       return null;
     }
+  }
+
+  // ── Bot de pedidos ─────────────────────────────────────────────────────
+  getOrderBot() {
+    if (this._orderBot === undefined) {
+      try {
+        const { OrderBot } = require('./wa-order-bot');
+        this._orderBot = new OrderBot(this);
+        this._orderBot.start();
+      } catch (e) {
+        console.error('[WA bot] No se pudo cargar el bot de pedidos:', e.message);
+        this._orderBot = null;
+      }
+    }
+    return this._orderBot;
   }
 
   // ── Auto-bot por palabras clave ────────────────────────────────────────
