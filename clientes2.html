@@ -386,7 +386,7 @@
           <div>
             <div class="text-xs font-semibold uppercase tracking-wider text-amber-200/80">Puntos</div>
             <div class="text-3xl font-bold text-amber-300">${Number(a.puntos || 0).toLocaleString('es-MX')}</div>
-            <div class="text-xs text-slate-400 mt-1">1 punto por cada $10 de cada pedido hecho con su cuenta.</div>
+            <div class="text-xs text-slate-400 mt-1">1 punto por cada $10. Se suman al marcar el pedido como pagado o entregado.</div>
           </div>
           <div class="flex flex-wrap gap-2">
             <button type="button" data-act="points-add" class="${btnCls} bg-emerald-600/80 hover:bg-emerald-600"><i class="fa-solid fa-plus"></i> Sumar</button>
@@ -457,6 +457,8 @@
           pts = '<span class="text-[11px] text-slate-500">sin cuenta</span>';
         } else if (status === 'cancelled' || o.archived) {
           pts = '<span class="text-[11px] text-slate-500">sin puntos</span>';
+        } else if (status !== 'delivered' && o.paid !== true) {
+          pts = '<span class="text-[11px] text-slate-400">se acredita al cobrar o entregar</span>';
         } else {
           pts = `<button type="button" data-act="credit" data-order="${escapeHtml(o.id)}" class="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold bg-amber-900/60 text-amber-200 hover:bg-amber-600 hover:text-white active:scale-95 transition-all duration-200"><i class="fa-solid fa-coins"></i> Acreditar</button>`;
         }
@@ -655,7 +657,8 @@
     // Acreditar un pedido una sola vez (creditedOrders en el cliente + pointsCredited en el pedido)
     async function creditOrder(cm, order, uid) {
       if (!order || !uid || order.pointsCredited === true || order.archived) return { added: 0 };
-      if (String(order.status || '').toLowerCase() === 'cancelled') return { added: 0 };
+      const st = String(order.status || '').toLowerCase();
+      if (st === 'cancelled' || (st !== 'delivered' && order.paid !== true)) return { added: 0 };
       const total = Number(order.total || 0);
       if (!(total >= 10)) return { added: 0 };
       const added = await cm.addPointsFromPaidOrderOnce(total, uid, order.id);
@@ -673,7 +676,7 @@
       let credited = 0, points = 0;
       for (const o of orders) {
         const uid = String(o.clienteId || '').trim();
-        if (!uid || o.archived || o.pointsCredited !== false) continue; // igual que clientes-admin: solo los marcados como pendientes
+        if (!uid || o.archived || o.pointsCredited !== false) continue; // solo pendientes; creditOrder exige pagado o entregado
         try {
           const res = await creditOrder(cm, o, uid);
           if (res.added > 0) { credited++; points += res.added; }
@@ -689,7 +692,7 @@
         const res = await creditPendingOrderPoints(cm);
         el.textContent = res.credited > 0
           ? `Al día · +${res.points.toLocaleString('es-MX')} pts de ${res.credited} pedido(s) pendientes`
-          : 'Al día · ningún pedido pendiente';
+          : 'Al día · se suman al cobrar o entregar';
       } catch (e) {
         console.warn('[Clientes] No se pudieron revisar puntos pendientes:', e);
         el.textContent = 'No se pudo revisar (sin conexión)';
