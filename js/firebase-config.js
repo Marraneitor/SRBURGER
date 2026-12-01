@@ -427,7 +427,7 @@ class FirebaseOrderManager {
             const rand = Math.floor(Math.random() * 900) + 100; // 100-999
             const orderNumber = `${yyyy}${mm}${dd}-${rand}`;
 
-            // Calcular puntos (se acreditan automáticamente al crear el pedido)
+            // Calcular puntos (referencia; se acreditan en el servidor al marcar el pedido como entregado)
             const totalNumber = typeof orderData.total === 'number' ? orderData.total : Number(orderData.total || 0);
             const pointsEarned = Math.max(0, Math.floor(totalNumber / 10));
 
@@ -443,7 +443,7 @@ class FirebaseOrderManager {
                 onWaySent: false,
                 arrivedSent: false,
                 paid: false,
-                // Puntos: se guardan como referencia y se acreditan automáticamente (idempotente)
+                // Puntos: se guardan como referencia; api/credit-points.js los acredita al entregar (idempotente)
                 pointsEarned,
                 pointsCredited: false,
                 pointsAdded: 0,
@@ -453,25 +453,8 @@ class FirebaseOrderManager {
             const docRef = await addDoc(this.ordersCollection, cleanedOrder);
             console.log('✅ Pedido agregado con ID: ', docRef.id);
 
-            // Acreditar puntos al cliente al momento de crear el pedido.
-            // - No depende de que alguien marque "Pagado".
-            // - Es idempotente por orderId (usa creditedOrders en el doc del cliente).
-            try {
-                const uid = String(cleanedOrder.clienteId || '').trim();
-                if (uid) {
-                    const pointsAdded = await this.addPointsFromPaidOrderOnce(totalNumber, uid, docRef.id);
-                    if (Number(pointsAdded || 0) > 0) {
-                        await this.updateOrder(docRef.id, {
-                            pointsCredited: true,
-                            pointsAdded: Number(pointsAdded || 0),
-                            pointsCreditedAt: serverTimestamp(),
-                            pointsEarned
-                        });
-                    }
-                }
-            } catch (e) {
-                console.warn('⚠️ No se pudieron acreditar puntos al crear el pedido:', e);
-            }
+            // Los puntos NO se acreditan aquí: el navegador del cliente no debe poder sumarse puntos.
+            // Se acreditan en el servidor (api/credit-points.js) cuando el negocio marca el pedido como ENTREGADO.
 
             // El descuento de inventario se realiza al ENTREGAR el pedido, no al crearlo.
             // Ver: updateOrder con status 'delivered'
@@ -1068,8 +1051,46 @@ class FirebaseClientManager {
         return { id: snap.id, ...snap.data() };
     }
 
+    // Algunas cuentas pueden iniciar sesión pero no tienen documento en "clientes/{uid}"
+    // (p. ej. si se borró desde el admin o el registro se interrumpió). En vez de fallar,
+    // se crea un perfil mínimo con los datos de la sesión para poder guardar direcciones.
+    async ensureClientProfile(ref) {
+        const snap = await getDoc(ref);
+        if (snap.exists()) return snap;
+        const user = this.auth.currentUser;
+        await setDoc(ref, {
+            nombre: String((user && user.displayName) || '').trim(),
+            correo: String((user && user.email) || '').trim().toLowerCase(),
+            telefono: '',
+            direcciones: [],
+            puntos: 0,
+            perfilRecreado: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+        }, { merge: true });
+        return getDoc(ref);
+    }
+
+    // Guardar nombre/teléfono del cliente con sesión (se piden una sola vez en el checkout)
+    async updateClientContact({ nombre, telefono }) {
+        const userId = this.auth.currentUser && this.auth.currentUser.uid;
+        if (!userId) throw new Error('Debes iniciar sesión.');
+        const ref = doc(this.clientsCollection, userId);
+        await this.ensureClientProfile(ref);
+        const data = { updatedAt: serverTimestamp() };
+        const name = String(nombre || '').replace(/<[^>]*>/g, '').trim().slice(0, 80);
+        const phoneDigits = this.normalizePhoneDigits(telefono);
+        if (name && !name.includes('@')) data.nombre = name; // nunca guardar un correo como nombre
+        if (phoneDigits && phoneDigits.length >= 8) {
+            data.telefono = String(telefono || '').trim().slice(0, 20);
+            data.telefonoDigits = phoneDigits;
+        }
+        await updateDoc(ref, data);
+        return true;
+    }
+
     // Guardar ubicación (lat/lng + dirección formateada) en el perfil del cliente autenticado
-    async saveClientLocation({ formattedAddress, lat, lng, sourceQuery, distanceKm, deliveryPrice, durationMin }) {
+    async saveClientLocation({ formattedAddress, lat, lng, sourceQuery, distanceKm, deliveryPrice, durationMin, etiqueta, referencias }) {
         const userId = this.auth.currentUser && this.auth.currentUser.uid;
         if (!userId) {
             throw new Error('Debes iniciar sesión para guardar tu ubicación.');
@@ -1084,10 +1105,7 @@ class FirebaseClientManager {
         const formatted = String(formattedAddress || '').trim();
 
         const ref = doc(this.clientsCollection, userId);
-        const snap = await getDoc(ref);
-        if (!snap.exists()) {
-            throw new Error('No se encontró el perfil del cliente.');
-        }
+        await this.ensureClientProfile(ref);
 
         const entry = {
             id: `loc_${Date.now()}_${Math.random().toString(16).slice(2)}`,
@@ -1098,11 +1116,15 @@ class FirebaseClientManager {
             createdAtMs: Date.now(),
             distanceKm: distanceKm != null ? Number(distanceKm) : null,
             deliveryPrice: deliveryPrice != null ? Number(deliveryPrice) : null,
-            durationMin: durationMin != null ? Number(durationMin) : null
+            durationMin: durationMin != null ? Number(durationMin) : null,
+            etiqueta: etiqueta ? String(etiqueta).trim().slice(0, 20) : null,
+            referencias: referencias ? String(referencias).trim().slice(0, 160) : null
         };
 
         await updateDoc(ref, {
             'direccion.formatted': formatted || null,
+            'direccion.etiqueta': entry.etiqueta,
+            'direccion.referencias': entry.referencias,
             'direccion.lat': latNum,
             'direccion.lng': lngNum,
             'direccion.sourceQuery': sourceQuery ? String(sourceQuery).trim() : null,
@@ -1131,10 +1153,7 @@ class FirebaseClientManager {
 
         const formatted = String(formattedAddress || '').trim();
         const ref = doc(this.clientsCollection, userId);
-        const snap = await getDoc(ref);
-        if (!snap.exists()) {
-            throw new Error('No se encontró el perfil del cliente.');
-        }
+        await this.ensureClientProfile(ref);
 
         const entry = {
             id: `loc_${Date.now()}_${Math.random().toString(16).slice(2)}`,
@@ -1171,10 +1190,7 @@ class FirebaseClientManager {
         }
 
         const ref = doc(this.clientsCollection, userId);
-        const snap = await getDoc(ref);
-        if (!snap.exists()) {
-            throw new Error('No se encontró el perfil del cliente.');
-        }
+        await this.ensureClientProfile(ref);
 
         await updateDoc(ref, {
             'direccion.formatted': formatted,
@@ -1184,6 +1200,8 @@ class FirebaseClientManager {
             'direccion.distanceKm': entry && entry.distanceKm != null ? Number(entry.distanceKm) : null,
             'direccion.deliveryPrice': entry && entry.deliveryPrice != null ? Number(entry.deliveryPrice) : null,
             'direccion.durationMin': entry && entry.durationMin != null ? Number(entry.durationMin) : null,
+            'direccion.etiqueta': entry && entry.etiqueta ? String(entry.etiqueta) : null,
+            'direccion.referencias': entry && entry.referencias ? String(entry.referencias) : null,
             activeAddressId: entry && entry.id ? String(entry.id) : null,
             updatedAt: serverTimestamp()
         });
@@ -1202,10 +1220,7 @@ class FirebaseClientManager {
         }
 
         const ref = doc(this.clientsCollection, userId);
-        const snap = await getDoc(ref);
-        if (!snap.exists()) {
-            throw new Error('No se encontró el perfil del cliente.');
-        }
+        await this.ensureClientProfile(ref);
 
         await updateDoc(ref, {
             direcciones: arrayRemove(entry),
@@ -1222,10 +1237,7 @@ class FirebaseClientManager {
         }
 
         const ref = doc(this.clientsCollection, userId);
-        const snap = await getDoc(ref);
-        if (!snap.exists()) {
-            throw new Error('No se encontró el perfil del cliente.');
-        }
+        await this.ensureClientProfile(ref);
 
         await updateDoc(ref, {
             'direccion.formatted': null,
@@ -1548,46 +1560,25 @@ class FirebaseClientManager {
             throw new Error('Debes iniciar sesión para canjear recompensas.');
         }
 
-        const rewards = {
-            'DESC_10': { cost: 75, discountPercent: 10, freeDelivery: false, label: '10% de descuento' },
-            'DESC_25': { cost: 150, discountPercent: 25, freeDelivery: false, label: '25% de descuento' },
-            'ENVIO_GRATIS': { cost: 75, discountPercent: 0, freeDelivery: true, label: 'envío gratis' }
-        };
-
-        const reward = rewards[type];
-        if (!reward) {
-            throw new Error('Recompensa no válida.');
-        }
-
-        const ref = doc(this.clientsCollection, userId);
-        const snap = await getDoc(ref);
-        if (!snap.exists()) {
-            throw new Error('No se encontró el perfil del cliente.');
-        }
-
-        const data = snap.data();
-        const currentPoints = Number(data.puntos || 0);
-        if (currentPoints < reward.cost) {
-            const err = new Error('No tienes puntos suficientes para esta recompensa.');
-            err.code = 'INSUFFICIENT_POINTS';
+        // El canje se hace en el servidor (api/redeem-reward.js) dentro de una transacción,
+        // para que el navegador no pueda modificar puntos directamente.
+        const idToken = await this.auth.currentUser.getIdToken();
+        const resp = await fetch('/api/redeem-reward', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${idToken}`
+            },
+            body: JSON.stringify({ type })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data || data.ok !== true) {
+            const err = new Error((data && data.error) || 'No se pudo canjear la recompensa. Intenta de nuevo.');
+            err.code = (data && data.code) || 'REDEEM_FAILED';
             throw err;
         }
 
-        const newPoints = currentPoints - reward.cost;
-
-        await updateDoc(ref, {
-            puntos: newPoints,
-            activeReward: {
-                type,
-                label: reward.label,
-                discountPercent: reward.discountPercent,
-                freeDelivery: reward.freeDelivery,
-                redeemedAt: serverTimestamp()
-            },
-            updatedAt: serverTimestamp()
-        });
-
-        return { newPoints, reward };
+        return { newPoints: data.newPoints, reward: data.reward };
     }
 
     // Limpiar recompensa activa (se usa al aplicar la recompensa en una compra)
@@ -1741,27 +1732,6 @@ window.firebaseClientManager = new FirebaseClientManager();
 window.firebaseManualCustomerManager = new FirebaseManualCustomerManager();
 window.firebaseAuth = auth;
 window.firebaseDb = db;
-
-// ── Helpers de autenticación para el chatbot (usa la API modular correcta) ──
-// onAuthStateChanged es una función standalone en Firebase v10 — NO un método del objeto auth.
-// Exponemos helpers globales para que scripts no-módulo (como sr-chatbot.js) puedan
-// suscribirse al estado de sesión de forma confiable.
-let _chatbotCurrentUser = null;
-onAuthStateChanged(auth, (user) => {
-    _chatbotCurrentUser = user || null;
-});
-
-// Devuelve el usuario autenticado actual (o null)
-window.firebaseGetChatUser = () => _chatbotCurrentUser;
-
-// Devuelve el ID token del usuario actual (o null si no está autenticado)
-window.firebaseGetChatToken = async () => {
-    if (!_chatbotCurrentUser) return null;
-    try { return await _chatbotCurrentUser.getIdToken(); } catch (_e) { return null; }
-};
-
-// true si hay sesión activa
-window.firebaseIsAuthenticated = () => !!_chatbotCurrentUser;
 
 // Función de utilidad para mostrar errores
 window.showFirebaseError = function(error) {

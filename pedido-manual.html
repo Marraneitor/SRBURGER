@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0, minimum-scale=1.0, user-scalable=yes, viewport-fit=cover, shrink-to-fit=no">
     <!-- Respaldo de imágenes rotas (Firebase Storage → /img/productos → placeholder) -->
-    <script src="/js/sr-image-fallback.js?v=2026-10-15b"></script>
+    <script src="/js/sr-image-fallback.js?v=2026-12-01a"></script>
     <title>SR & SRA BURGER - ¡Hechas con Pasión!</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='0.9em' font-size='90'>🍔</text></svg>">
     <script>
@@ -25,7 +25,7 @@
     
     <!-- ⚡ WHITE-LABEL SYSTEM ⚡ -->
     <link rel="stylesheet" href="styles/variables.css">
-    <script type="module" src="js/config-loader.js"></script>
+    <script type="module" src="js/config-loader.js?v=2026-12-01a"></script>
     <!-- ⚡ END WHITE-LABEL SYSTEM ⚡ -->
     
     <!-- Nota: en pedido-manual usamos modo rápido (sin fotos) -->
@@ -2290,6 +2290,7 @@
             }
         }
     </style>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 </head>
 <body class="bg-gray-50 text-gray-800 dark:bg-gray-950 dark:text-gray-100 sr-manual-fast">
 
@@ -2471,7 +2472,7 @@
                     <div class="max-w-2xl mx-auto bg-white/90 dark:bg-slate-900/80 backdrop-blur-sm border border-yellow-200 dark:border-white/10 rounded-2xl p-4 shadow-sm text-sm text-gray-800 dark:text-slate-100" id="hero-delivery-info">
                         <p class="font-semibold mb-1">🚗 Envío a domicilio</p>
                         <p>
-                            El envío se calcula automáticamente a <strong>$8 por KM</strong> (máximo <strong>12 km</strong>, redondeo al entero más cercano).
+                            Envío: <strong>gratis</strong> a menos de 1 km · <strong>$20</strong> de 1 a 2 km · <strong>$40</strong> de 2 a 3 km · desde 3 km <strong>$40 + $7.50 por km extra</strong> (máx. 12 km).
                             Si ya tienes tu ubicación guardada en <strong>Mi cuenta</strong>, se usará al ordenar.
                         </p>
                     </div>
@@ -3044,7 +3045,7 @@
                                     </div>
                                     <p class="text-xs text-gray-600 mt-1">
                                         <i class="fas fa-info-circle mr-1"></i>
-                                        Ingresa el costo de envío que calculaste ($8/km, máx 12km)
+                                        Ingresa el costo de envío (gratis &lt;1 km · $20 1-2 km · $40 2-3 km · +$7.50 por km extra, máx 12 km)
                                     </p>
                                     <div id="manual-delivery-cost-error" class="mt-1 text-xs text-red-600 hidden"></div>
                                 </div>
@@ -3776,7 +3777,7 @@
                     </h4>
                     <ul class="list-disc ml-6 text-blue-700">
                         <li class="mb-1">El área de entrega a domicilio está limitada a un máximo de 12 km desde nuestra ubicación en Coahuila 36, 10 de Mayo, Minatitlán, Veracruz.</li>
-                        <li class="mb-1">El costo de envío se calcula a $8 por KM (redondeo al entero más cercano).</li>
+                        <li class="mb-1">Envío: gratis a menos de 1 km · $20 de 1 a 2 km · $40 de 2 a 3 km · desde 3 km $40 + $7.50 por km extra.</li>
                         <li class="mb-1">Horario de atención: Lunes a Domingo de 3:00 PM a 12:00 AM.</li>
                         <li>Para cualquier duda adicional, contáctanos por WhatsApp o llama al 922 159 3688.</li>
                     </ul>
@@ -3854,7 +3855,7 @@
             window.__MANUAL_MODE = true;
             window.__MANUAL_FAST_MODE = true;
         </script>
-        <script src="js/script.js.backup?v=2026-10-15a"></script>
+        <script src="js/script.js.backup?v=2026-10-21e"></script>
 
         <!-- Script personalizado para entrada manual -->
         <script>
@@ -4822,13 +4823,16 @@
                     <div class="flex-1 overflow-y-auto p-4 space-y-3">
                         <!-- Input de búsqueda -->
                         <div class="flex gap-2">
-                            <input id="map-picker-input" type="text"
-                                placeholder="Ej. Vicente Guerrero 19, Patria Libre"
-                                class="flex-1 border border-gray-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-400 focus:border-green-400 dark:bg-gray-800 dark:border-white/20 dark:text-white"/>
+                            <div class="relative flex-1">
+                            <input id="map-picker-input" type="text" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="map-picker-suggestions"
+                                placeholder="Escribe la calle: Ej. Vicente Guerrero 19"
+                                class="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-400 focus:border-green-400 dark:bg-gray-800 dark:border-white/20 dark:text-white"/>
+                            <ul id="map-picker-suggestions" role="listbox" class="hidden absolute left-0 right-0 top-full mt-1 z-[1200] p-1 rounded-xl border border-gray-200 bg-white shadow-2xl dark:bg-gray-900 dark:border-white/15 max-h-64 overflow-y-auto"></ul>
+                            </div>
                             <button id="map-picker-verify-btn" type="button"
                                 class="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-green-600 hover:bg-green-700 text-white text-sm font-semibold transition-colors whitespace-nowrap">
                                 <i class="fas fa-search"></i>
-                                Verificar
+                                Buscar
                             </button>
                         </div>
                         <!-- Dirección detectada -->
@@ -4837,10 +4841,10 @@
                             <div id="map-picker-address" class="text-sm font-semibold text-gray-800 dark:text-gray-100">—</div>
                         </div>
                         <!-- Mapa -->
-                        <div id="map-picker-map-wrapper" class="hidden">
+                        <div id="map-picker-map-wrapper">
                             <div class="text-xs text-blue-700 bg-blue-50 border border-blue-200 rounded-xl px-3 py-2 mb-2 flex items-start gap-2 dark:bg-blue-900/20 dark:border-blue-500/30 dark:text-blue-300">
                                 <i class="fas fa-hand-pointer mt-0.5 flex-shrink-0"></i>
-                                <span>Mueve el pin o haz clic en el mapa para ajustar la ubicación exacta</span>
+                                <span>Elige una sugerencia, o toca la casa del cliente en el mapa. Puedes arrastrar el pin verde para ajustar.</span>
                             </div>
                             <div id="map-picker-map" class="w-full rounded-xl border border-gray-200 overflow-hidden" style="height:260px"></div>
                         </div>
@@ -4867,19 +4871,23 @@
         <!-- LÓGICA DEL MAPA PICKER                                        -->
         <!-- ══════════════════════════════════════════════════════════════ -->
         <script>
+        // Selector de ubicación del cliente (mostrador).
+        // Leaflet + teselas OpenStreetMap; sugerencias con Photon; dirección del pin con /api/reverse-geocode.
+        // No usa Google Maps: el proyecto de Google tiene la facturación desactivada (oct 2026).
         (function () {
             const RESTAURANT = { lat: 18.022398, lng: -94.546974 };
-            const RATE_PER_KM = 8;
             const MAX_KM = 12;
+            const SUGGEST_RADIUS_KM = 18;
+            const AVG_SPEED_KMH = 25;
 
-            // Estado del picker
-            let _map = null, _marker = null, _geocoder = null, _distSvc = null;
-            let _mapsReady = false;
-            let _revSeq = 0;
+            let _map = null, _marker = null;
+            let _revSeq = 0, _suggestSeq = 0, _suggestTimer = null;
+            let _suggestions = [], _active = -1;
             let _pendingSelection = null; // { lat, lng, address, distKm, fee }
 
             // ── Helpers DOM ───────────────────────────────────────────────
             const $ = (id) => document.getElementById(id);
+            const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
             function showResult(html, kind) {
                 const el = $('map-picker-result');
                 if (!el) return;
@@ -4897,137 +4905,166 @@
                 const a = Math.sin(dLat/2)**2 + Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLng/2)**2;
                 return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
             }
+            const distFromRestaurant = (lat, lng) => haversineKm(RESTAURANT.lat, RESTAURANT.lng, lat, lng);
+            // Tarifa por tramos: <1 km gratis · 1-2 km $20 · 2-3 km $40 · >3 km $40 + $7.50 por km extra
             function kmToFee(km) {
-                if (!isFinite(km) || km <= 0) return 0;
+                if (!isFinite(km) || km < 1) return 0;
                 if (km > MAX_KM) return null;
-                return Math.max(1, Math.round(km)) * RATE_PER_KM;
-            }
-            async function calcDistKm(lat, lng) {
-                if (_mapsReady && _distSvc) {
-                    try {
-                        const result = await new Promise((res, rej) => {
-                            _distSvc.getDistanceMatrix({
-                                origins: [new google.maps.LatLng(RESTAURANT.lat, RESTAURANT.lng)],
-                                destinations: [new google.maps.LatLng(lat, lng)],
-                                travelMode: google.maps.TravelMode.DRIVING,
-                                unitSystem: google.maps.UnitSystem.METRIC,
-                            }, (r, s) => {
-                                if (s !== 'OK') return rej(new Error(s));
-                                const elem = r.rows[0].elements[0];
-                                if (elem.status !== 'OK') return rej(new Error(elem.status));
-                                res({ km: elem.distance.value / 1000, min: Math.round(elem.duration.value / 60) });
-                            });
-                        });
-                        return result;
-                    } catch (_) { /* fallback a haversine */ }
-                }
-                return { km: haversineKm(RESTAURANT.lat, RESTAURANT.lng, lat, lng), min: null };
+                if (km < 2) return 20;
+                if (km <= 3) return 40;
+                return Math.ceil(40 + 7.5 * Math.max(0, Math.round(km) - 3));
             }
 
-            // ── Geocoding ─────────────────────────────────────────────────
-            async function geocodeAddress(q) {
-                if (_mapsReady && _geocoder) {
-                    return new Promise((res, rej) => {
-                        _geocoder.geocode({ address: q, region: 'MX' }, (results, status) => {
-                            if (status !== 'OK' || !results || !results[0]) return rej(new Error(status));
-                            const loc = results[0].geometry.location;
-                            res({ lat: loc.lat(), lng: loc.lng(), address: results[0].formatted_address });
-                        });
-                    });
-                }
-                // Fallback servidor
-                const r = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
-                const j = await r.json();
-                if (!r.ok || !j.ok || !j.data[0]) throw new Error(j.error || 'Sin resultados');
-                const d = j.data[0];
-                return { lat: Number(d.lat), lng: Number(d.lon), address: d.display_name };
+            // ── Direcciones (OpenStreetMap) ───────────────────────────────
+            function formatOsmAddress(a, fallback) {
+                if (!a) return fallback || '';
+                const calle = [a.road || a.pedestrian || a.street, a.house_number].filter(Boolean).join(' ');
+                const colonia = a.neighbourhood || a.suburb || a.quarter || a.district || a.residential;
+                const ciudad = a.city || a.town || a.village || a.municipality;
+                const parts = [calle, colonia, ciudad].filter(Boolean);
+                return parts.length ? parts.join(', ') : (fallback || '');
             }
             async function reverseGeocode(lat, lng) {
-                if (_mapsReady && _geocoder) {
-                    return new Promise((res, rej) => {
-                        _geocoder.geocode({ location: { lat, lng } }, (results, status) => {
-                            if (status !== 'OK' || !results[0]) return rej(new Error(status));
-                            res(results[0].formatted_address);
-                        });
-                    });
-                }
                 const r = await fetch(`/api/reverse-geocode?lat=${lat}&lng=${lng}`);
-                const j = await r.json();
-                if (!r.ok || !j.ok) throw new Error(j.error || 'Error');
-                return (j.data && j.data.display_name) || '';
+                const j = await r.json().catch(() => null);
+                if (!r.ok || !j || !j.ok || !j.data) throw new Error((j && j.error) || 'Error');
+                return formatOsmAddress(j.data.address, j.data.display_name);
+            }
+            async function fetchSuggestions(q) {
+                const d = SUGGEST_RADIUS_KM / 111;
+                const bbox = [RESTAURANT.lng - d, RESTAURANT.lat - d, RESTAURANT.lng + d, RESTAURANT.lat + d].map(n => n.toFixed(4)).join(',');
+                const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${RESTAURANT.lat}&lon=${RESTAURANT.lng}&limit=8&bbox=${bbox}`);
+                const j = await r.json().catch(() => null);
+                const seen = new Set();
+                return ((j && j.features) || []).map((f) => {
+                    const p = f.properties || {};
+                    const [lng, lat] = (f.geometry && f.geometry.coordinates) || [];
+                    const calle = p.street ? [p.street, p.housenumber].filter(Boolean).join(' ') : '';
+                    const title = calle && p.name && p.name !== p.street ? `${p.name} · ${calle}` : (calle || p.name || '');
+                    const sub = [p.district || p.locality, p.city || p.county].filter(Boolean).join(', ');
+                    return { lat: Number(lat), lng: Number(lng), title, sub, address: [title, sub].filter(Boolean).join(', '), exact: !!p.housenumber };
+                }).filter((s) => {
+                    if (!s.title || !isFinite(s.lat) || !isFinite(s.lng) || distFromRestaurant(s.lat, s.lng) > SUGGEST_RADIUS_KM) return false;
+                    const k = s.address.toLowerCase();
+                    if (seen.has(k)) return false;
+                    seen.add(k);
+                    return true;
+                }).slice(0, 5);
+            }
+            async function geocodeAddress(q) {
+                try {
+                    const list = await fetchSuggestions(q);
+                    if (list.length) return list[0];
+                } catch (_) {}
+                const fullQ = /minatitl[aá]n/i.test(q) ? q : q + ', Minatitlán, Veracruz';
+                const r = await fetch(`/api/geocode?q=${encodeURIComponent(fullQ)}`);
+                const j = await r.json().catch(() => null);
+                const d = j && j.ok && j.data && j.data[0];
+                if (!d) throw new Error('Sin resultados');
+                return { lat: Number(d.lat), lng: Number(d.lon), address: formatOsmAddress(d.address, d.display_name), exact: false };
             }
 
             // ── Mapa ──────────────────────────────────────────────────────
+            function pinIcon(color, size) {
+                return L.divIcon({
+                    className: '',
+                    html: `<div style="width:${size}px;height:${size}px;border-radius:50% 50% 50% 0;background:${color};transform:rotate(-45deg);border:3px solid #fff;box-shadow:0 6px 16px rgba(0,0,0,.4)"></div>`,
+                    iconSize: [size, size],
+                    iconAnchor: [size / 2, size],
+                });
+            }
             function ensureMap() {
-                const wrapper = $('map-picker-map-wrapper');
-                const mapDiv  = $('map-picker-map');
-                if (!wrapper || !mapDiv) return;
-                wrapper.classList.remove('hidden');
-
-                if (!_mapsReady || !window.google || !window.google.maps) {
-                    mapDiv.innerHTML = '<div class="w-full h-full flex items-center justify-center text-sm text-gray-500">Mapa no disponible. Usa la dirección de texto.</div>';
+                const mapDiv = $('map-picker-map');
+                if (!mapDiv) return;
+                if (!window.L) {
+                    mapDiv.innerHTML = '<div class="w-full h-full flex items-center justify-center text-sm text-gray-500">Mapa no disponible. Usa la búsqueda de texto.</div>';
                     return;
                 }
-
                 if (!_map) {
-                    _map = new google.maps.Map(mapDiv, {
-                        center: new google.maps.LatLng(RESTAURANT.lat, RESTAURANT.lng),
-                        zoom: 15, mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
-                    });
-                    _map.addListener('click', (e) => e && e.latLng && updatePin(e.latLng.lat(), e.latLng.lng(), true));
+                    _map = L.map(mapDiv).setView([RESTAURANT.lat, RESTAURANT.lng], 14);
+                    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                        maxZoom: 19,
+                        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+                    }).addTo(_map);
+                    L.marker([RESTAURANT.lat, RESTAURANT.lng], { icon: pinIcon('#f59e0b', 20), keyboard: false })
+                        .addTo(_map).bindTooltip('SR & SRA BURGER', { direction: 'top', offset: [0, -18] });
+                    _map.on('click', (e) => e && e.latlng && updatePin(e.latlng.lat, e.latlng.lng, true, true));
                 }
+                // El modal estaba oculto: recalcular tamaño cuando ya es visible
+                setTimeout(() => _map && _map.invalidateSize(), 60);
+            }
+            function placeMarker(lat, lng) {
+                if (!_map) return;
                 if (!_marker) {
-                    _marker = new google.maps.Marker({
-                        map: _map,
-                        position: new google.maps.LatLng(RESTAURANT.lat, RESTAURANT.lng),
-                        draggable: true,
-                    });
-                    _marker.addListener('dragend', () => {
-                        const p = _marker.getPosition();
-                        if (p) updatePin(p.lat(), p.lng(), true);
-                    });
+                    _marker = L.marker([lat, lng], { draggable: true, icon: pinIcon('#16a34a', 28) }).addTo(_map);
+                    _marker.on('dragend', () => { const p = _marker.getLatLng(); updatePin(p.lat, p.lng, true, true); });
+                } else {
+                    _marker.setLatLng([lat, lng]);
                 }
             }
 
-            async function updatePin(lat, lng, doReverse) {
-                if (_map && _marker) {
-                    const pos = new google.maps.LatLng(lat, lng);
-                    _marker.setPosition(pos);
-                    _map.panTo(pos);
+            async function updatePin(lat, lng, doReverse, keepZoom, knownAddress, exact) {
+                placeMarker(lat, lng);
+                if (_map) {
+                    if (keepZoom) _map.panTo([lat, lng]);
+                    else _map.setView([lat, lng], exact === false ? 16 : 17);
                 }
-                // calcular distancia/costo
-                const { km, min } = await calcDistKm(lat, lng);
+                const km = distFromRestaurant(lat, lng);
+                const min = Math.max(5, Math.round((km / AVG_SPEED_KMH) * 60));
                 const fee = kmToFee(km);
 
                 if (fee === null) {
                     showResult(`Distancia: <strong>${km.toFixed(1)} km</strong> — <strong>Fuera de cobertura</strong> (máx ${MAX_KM} km).`, 'error');
                     _pendingSelection = null;
                     $('map-picker-confirm-btn').disabled = true;
+                    if (knownAddress) $('map-picker-address').textContent = knownAddress;
                     return;
                 }
+                const tip = exact === false ? '<div class="text-xs mt-1 opacity-80">Se encontró la calle: arrastra el pin a la casa del cliente.</div>' : '';
+                showResult(`Distancia: <strong>${km.toFixed(1)} km</strong> • ~${min} min &nbsp;|&nbsp; Costo de envío: <strong>$${fee}</strong>${tip}`, 'ok');
 
-                const etaTxt = min ? ` • ~${min} min` : '';
-                showResult(`Distancia: <strong>${km.toFixed(1)} km</strong>${etaTxt} &nbsp;|&nbsp; Costo estimado: <strong>$${fee}</strong>`, 'ok');
+                let addr = knownAddress || '';
+                _pendingSelection = { lat, lng, address: addr, distKm: km, fee };
+                $('map-picker-confirm-btn').disabled = false;
 
-                let addr = ($('map-picker-address').textContent !== '—') ? $('map-picker-address').textContent : '';
-
-                if (doReverse) {
+                if (knownAddress) {
+                    $('map-picker-address').textContent = knownAddress;
+                } else if (doReverse) {
                     const seq = ++_revSeq;
                     $('map-picker-address').textContent = 'Detectando dirección…';
                     try {
                         const resolved = await reverseGeocode(lat, lng);
                         if (seq !== _revSeq) return;
-                        addr = resolved || addr;
-                        $('map-picker-address').textContent = addr || 'Ubicación ajustada';
+                        addr = resolved || '';
                         const inp = $('map-picker-input');
                         if (inp && resolved) inp.value = resolved;
                     } catch (_) {
-                        if (_revSeq === seq) $('map-picker-address').textContent = addr || 'Ubicación ajustada';
+                        if (seq !== _revSeq) return;
                     }
+                    $('map-picker-address').textContent = addr || 'Ubicación marcada en el mapa';
+                    _pendingSelection = { lat, lng, address: addr, distKm: km, fee };
                 }
+            }
 
-                _pendingSelection = { lat, lng, address: addr, distKm: km, fee };
-                $('map-picker-confirm-btn').disabled = false;
+            // ── Sugerencias ───────────────────────────────────────────────
+            function renderSuggestions() {
+                const box = $('map-picker-suggestions');
+                if (!box) return;
+                if (!_suggestions.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+                box.innerHTML = _suggestions.map((s, i) =>
+                    `<li role="option" data-i="${i}" aria-selected="${i === _active}" class="flex items-start gap-2 px-3 py-2 rounded-lg cursor-pointer text-sm ${i === _active ? 'bg-green-50 dark:bg-green-900/30' : 'hover:bg-gray-50 dark:hover:bg-white/5'}">` +
+                    `<i class="fas fa-location-dot text-green-600 text-xs mt-1"></i><span><span class="block font-semibold text-gray-900 dark:text-white">${esc(s.title)}</span>` +
+                    `${s.sub ? `<span class="block text-xs text-gray-500 dark:text-gray-400">${esc(s.sub)}</span>` : ''}</span></li>`).join('');
+                box.classList.remove('hidden');
+            }
+            function closeSuggestions() { _suggestions = []; _active = -1; renderSuggestions(); }
+            function chooseSuggestion(i) {
+                const s = _suggestions[i];
+                if (!s) return;
+                $('map-picker-input').value = s.address;
+                closeSuggestions();
+                clearResult();
+                updatePin(s.lat, s.lng, false, false, s.address, s.exact);
             }
 
             // ── Abrir / Cerrar modal ──────────────────────────────────────
@@ -5035,70 +5072,99 @@
                 const modal = $('map-picker-modal');
                 if (modal) modal.classList.remove('hidden');
                 document.body.style.overflow = 'hidden';
+                ensureMap();
                 // Si ya había coords previas, reposicionar
-                if (window._manualMapCoords && _map && _marker) {
-                    const pos = new google.maps.LatLng(window._manualMapCoords.lat, window._manualMapCoords.lng);
-                    _marker.setPosition(pos);
-                    _map.setCenter(pos);
-                    _map.setZoom(16);
+                if (window._manualMapCoords && _map) {
+                    placeMarker(window._manualMapCoords.lat, window._manualMapCoords.lng);
+                    _map.setView([window._manualMapCoords.lat, window._manualMapCoords.lng], 16);
                 }
+                setTimeout(() => $('map-picker-input') && $('map-picker-input').focus(), 80);
             }
             function closeModal() {
                 const modal = $('map-picker-modal');
                 if (modal) modal.classList.add('hidden');
                 document.body.style.overflow = '';
+                closeSuggestions();
+            }
+
+            async function searchTyped() {
+                const btn = $('map-picker-verify-btn');
+                const q = ($('map-picker-input').value || '').trim();
+                if (!q) return;
+                closeSuggestions();
+                btn.disabled = true;
+                btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i>';
+                clearResult();
+                try {
+                    const geo = await geocodeAddress(q);
+                    await updatePin(geo.lat, geo.lng, false, false, geo.address, geo.exact);
+                } catch (e) {
+                    showResult('No se encontró esa dirección. Prueba solo con la calle o toca la casa en el mapa.', 'error');
+                } finally {
+                    btn.disabled = false;
+                    btn.innerHTML = '<i class="fas fa-search"></i> Buscar';
+                }
             }
 
             // ── Inicializar listeners del modal ───────────────────────────
             function initMapPickerListeners() {
-                // Botón abrir
                 const openBtn = $('open-map-picker-btn');
-                if (openBtn) openBtn.addEventListener('click', () => {
-                    ensureMap();
-                    openModal();
-                });
+                if (openBtn) openBtn.addEventListener('click', openModal);
 
-                // Cerrar (X, cancelar, overlay)
                 $('close-map-picker-btn')  && $('close-map-picker-btn').addEventListener('click', closeModal);
                 $('map-picker-cancel-btn') && $('map-picker-cancel-btn').addEventListener('click', closeModal);
                 $('map-picker-overlay')    && $('map-picker-overlay').addEventListener('click', closeModal);
 
-                // Verificar dirección
-                $('map-picker-verify-btn') && $('map-picker-verify-btn').addEventListener('click', async () => {
-                    const btn = $('map-picker-verify-btn');
-                    const q = ($('map-picker-input').value || '').trim();
-                    if (!q) return;
-                    btn.disabled = true;
-                    btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i>';
-                    clearResult();
-                    const fullQ = /minatitl[aá]n/i.test(q) ? q : q + ', Minatitlán, Veracruz';
-                    try {
-                        const geo = await geocodeAddress(fullQ);
-                        $('map-picker-address').textContent = geo.address;
-                        ensureMap();
-                        if (_map) { _map.setCenter(new google.maps.LatLng(geo.lat, geo.lng)); _map.setZoom(16); }
-                        await updatePin(geo.lat, geo.lng, false);
-                        _pendingSelection = { ...(_pendingSelection || {}), lat: geo.lat, lng: geo.lng, address: geo.address };
-                    } catch (e) {
-                        showResult('No se encontró esa dirección. Agrega número y colonia.', 'error');
-                    } finally {
-                        btn.disabled = false;
-                        btn.innerHTML = '<i class="fas fa-search"></i> Verificar';
-                    }
-                });
-                // Enter en input
-                $('map-picker-input') && $('map-picker-input').addEventListener('keydown', (e) => {
-                    if (e.key === 'Enter') { e.preventDefault(); $('map-picker-verify-btn').click(); }
-                });
+                $('map-picker-verify-btn') && $('map-picker-verify-btn').addEventListener('click', searchTyped);
+
+                const inp = $('map-picker-input');
+                if (inp) {
+                    inp.addEventListener('input', () => {
+                        const q = inp.value.trim();
+                        clearTimeout(_suggestTimer);
+                        if (q.length < 3) { closeSuggestions(); return; }
+                        _suggestTimer = setTimeout(async () => {
+                            const seq = ++_suggestSeq;
+                            try {
+                                const list = await fetchSuggestions(q);
+                                if (seq !== _suggestSeq) return;
+                                _suggestions = list; _active = -1; renderSuggestions();
+                            } catch (_) {}
+                        }, 300);
+                    });
+                    inp.addEventListener('keydown', (e) => {
+                        if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && _suggestions.length) {
+                            e.preventDefault();
+                            const n = _suggestions.length;
+                            _active = (_active + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+                            renderSuggestions();
+                        } else if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (_active >= 0) chooseSuggestion(_active); else searchTyped();
+                        } else if (e.key === 'Escape') {
+                            closeSuggestions();
+                        }
+                    });
+                    inp.addEventListener('blur', () => setTimeout(closeSuggestions, 150));
+                }
+                const box = $('map-picker-suggestions');
+                if (box) {
+                    box.addEventListener('mousedown', (e) => e.preventDefault());
+                    box.addEventListener('click', (e) => { const li = e.target.closest('li[data-i]'); if (li) chooseSuggestion(Number(li.dataset.i)); });
+                }
 
                 // Confirmar
                 $('map-picker-confirm-btn') && $('map-picker-confirm-btn').addEventListener('click', () => {
                     if (!_pendingSelection) return;
-                    const { lat, lng, address, distKm, fee } = _pendingSelection;
+                    const { lat, lng, distKm, fee } = _pendingSelection;
+                    const address = _pendingSelection.address || 'Ubicación marcada en el mapa';
 
                     // Rellenar campos del formulario de checkout
                     const addrField = $('manual-address');
-                    if (addrField && address) addrField.value = address;
+                    if (addrField) {
+                        addrField.value = address;
+                        addrField.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
 
                     const costField = $('manual-delivery-cost');
                     if (costField && fee != null) {
@@ -5111,15 +5177,12 @@
                     // Guardar coords para el orderData
                     window._manualMapCoords = { lat, lng };
 
-                    // Mostrar badge de confirmación
                     const badge   = $('map-location-badge');
                     const summary = $('map-location-summary');
                     if (badge) badge.classList.remove('hidden');
-                    if (summary) summary.textContent = `${address ? address.slice(0, 60) + (address.length > 60 ? '…' : '') : ''} · ${distKm.toFixed(1)} km · $${fee}`;
+                    if (summary) summary.textContent = `${address.slice(0, 60) + (address.length > 60 ? '…' : '')} · ${distKm.toFixed(1)} km · $${fee}`;
 
                     closeModal();
-
-                    // Forzar re-validación del formulario (script.js.backup lo exporta a window)
                     if (typeof window.validateCheckoutForm === 'function') window.validateCheckoutForm();
                 });
 
@@ -5135,24 +5198,6 @@
                 });
             }
 
-            // ── Hook al callback de Google Maps ──────────────────────────
-            const _origInit = window.initializeGoogleMaps;
-            window.initializeGoogleMaps = function() {
-                if (typeof _origInit === 'function') _origInit.apply(this, arguments);
-                if (window.google && window.google.maps) {
-                    _mapsReady = true;
-                    _geocoder = new google.maps.Geocoder();
-                    _distSvc  = new google.maps.DistanceMatrixService();
-                }
-            };
-            // Si Maps ya estaba listo antes de que este script corriera
-            if (window.google && window.google.maps) {
-                _mapsReady = true;
-                try { _geocoder = new google.maps.Geocoder(); } catch(_) {}
-                try { _distSvc  = new google.maps.DistanceMatrixService(); } catch(_) {}
-            }
-
-            // Inicializar listeners cuando el DOM esté listo
             if (document.readyState === 'loading') {
                 document.addEventListener('DOMContentLoaded', initMapPickerListeners);
             } else {
@@ -5161,9 +5206,8 @@
         })();
         </script>
 
-        <!-- Google Maps API Key + Loader -->
-        <script>window.GMAPS_API_KEY = window.GMAPS_API_KEY || 'AIzaSyBBl4jAWjUWqTZN9pZiyf44d6X1bVpKeIU';</script>
-        <script src="js/maps-loader.js"></script>
+        <!-- Mapa del selector de ubicación: Leaflet + OpenStreetMap -->
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 
         <!-- ===== PEDIDO POR ESCRITO CON IA ===== -->
         <!-- Modal -->

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="es" class="dark">
+<html lang="es">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -170,10 +170,107 @@
 
     /* ── Misc ────────────────────────────────────────────── */
     #client-mini-map { border-radius: 18px !important; }
+
+    /* ── Ubicación de entrega ────────────────────────────── */
+    .loc-geo-btn {
+      display: flex; align-items: center; gap: .85rem; width: 100%;
+      padding: .9rem 1rem; border-radius: 16px; cursor: pointer; font-family: inherit;
+      background: linear-gradient(135deg, rgba(14,165,233,.22), rgba(59,130,246,.14));
+      border: 1px solid rgba(56,189,248,.35);
+      transition: transform .17s ease, box-shadow .17s ease, border-color .17s;
+    }
+    .loc-geo-btn:hover:not(:disabled) { transform: translateY(-2px); box-shadow: 0 10px 28px rgba(14,165,233,.25); border-color: rgba(56,189,248,.6); }
+    .loc-geo-btn:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+    .loc-geo-btn:disabled { opacity: .6; cursor: wait; }
+    .loc-geo-icon {
+      width: 2.5rem; height: 2.5rem; border-radius: 12px; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center;
+      background: #0ea5e9; color: #fff; font-size: 1rem;
+      box-shadow: 0 0 0 0 rgba(14,165,233,.55);
+    }
+    .loc-geo-btn.is-loading .loc-geo-icon { animation: loc-pulse 1.2s ease-out infinite; }
+    @keyframes loc-pulse { to { box-shadow: 0 0 0 14px rgba(14,165,233,0); } }
+
+    .loc-search-btn {
+      position: absolute; right: .35rem; top: 50%; transform: translateY(-50%);
+      padding: .5rem .9rem; border-radius: 10px; border: none; cursor: pointer;
+      background: rgba(255,255,255,.1); color: #e2e8f0; font-weight: 700; font-size: .78rem; font-family: inherit;
+      transition: background .17s;
+    }
+    .loc-search-btn:hover { background: rgba(255,255,255,.18); }
+    .loc-search-btn:focus-visible { outline: 2px solid var(--cl-primary); outline-offset: 1px; }
+
+    .loc-result {
+      border-radius: 16px; padding: .9rem 1rem;
+      background: rgba(255,255,255,.035); border: 1px dashed rgba(255,255,255,.12);
+      transition: background .25s, border-color .25s;
+    }
+    .loc-result[data-state="ok"]    { background: rgba(22,163,74,.08);  border: 1px solid rgba(22,163,74,.3); }
+    .loc-result[data-state="error"] { background: rgba(239,68,68,.08);  border: 1px solid rgba(239,68,68,.3); }
+    .loc-result[data-state="loading"] { border-style: solid; border-color: rgba(56,189,248,.3); }
+    .loc-result-icon {
+      width: 2rem; height: 2rem; border-radius: 10px; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center;
+      background: rgba(255,255,255,.07); color: #94a3b8; font-size: .8rem;
+    }
+    .loc-result[data-state="ok"] .loc-result-icon { background: rgba(22,163,74,.2); color: #4ade80; }
+    .loc-result[data-state="error"] .loc-result-icon { background: rgba(239,68,68,.18); color: #f87171; }
+    .loc-stats { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: .5rem; margin-top: .85rem; }
+    .loc-stat { border-radius: 12px; padding: .55rem .6rem; background: rgba(0,0,0,.22); text-align: center; }
+    .loc-stat b { display: block; color: #fff; font-size: 1rem; font-weight: 900; line-height: 1.2; }
+    .loc-stat span { font-size: .62rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: rgba(255,255,255,.4); }
+    .loc-stats-msg { grid-column: 1 / -1; font-size: .78rem; font-weight: 600; color: #fca5a5; }
+
+    .loc-chip {
+      display: inline-flex; align-items: center; gap: .4rem; cursor: pointer;
+      padding: .45rem .85rem; border-radius: 999px; font-size: .8rem; font-weight: 700;
+      color: #cbd5e1; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1);
+      transition: background .17s, border-color .17s, color .17s;
+    }
+    .loc-chip:hover { border-color: rgba(255,255,255,.25); }
+    .loc-chip:has(input:checked) { background: rgba(22,163,74,.2); border-color: rgba(74,222,128,.5); color: #4ade80; }
+    .loc-chip:has(input:focus-visible) { outline: 2px solid var(--cl-primary); outline-offset: 2px; }
+
+    .loc-map {
+      height: 260px; overflow: hidden; border: 1px solid rgba(255,255,255,.07);
+      background: rgba(255,255,255,.03);
+    }
+    @media (min-width: 1024px) { .loc-map { height: 100%; min-height: 420px; } }
+    .loc-map-hint {
+      position: absolute; left: 50%; bottom: .75rem; transform: translateX(-50%);
+      display: inline-flex; align-items: center; gap: .45rem; white-space: nowrap;
+      padding: .45rem .8rem; border-radius: 999px; font-size: .72rem; font-weight: 700;
+      color: #e0f2fe; background: rgba(7,10,18,.82); backdrop-filter: blur(8px);
+      border: 1px solid rgba(56,189,248,.3); pointer-events: none;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .loc-result, .loc-map-hint, #client-location-details { animation: loc-in .3s ease both; }
+    }
+    @keyframes loc-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+    .loc-map-hint { animation-name: loc-in-hint; }
+    @keyframes loc-in-hint { from { opacity: 0; transform: translate(-50%, 6px); } to { opacity: 1; transform: translate(-50%, 0); } }
+    .loc-suggest {
+      position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 1200;
+      list-style: none; margin: 0; padding: .35rem; border-radius: 14px;
+      background: #0f1524; border: 1px solid rgba(255,255,255,.12); box-shadow: 0 18px 40px rgba(0,0,0,.5);
+      max-height: 280px; overflow-y: auto;
+    }
+    .loc-suggest li {
+      display: flex; align-items: flex-start; gap: .65rem; padding: .6rem .7rem; border-radius: 10px;
+      cursor: pointer; color: #e2e8f0; font-size: .85rem;
+    }
+    .loc-suggest li i { color: #4ade80; margin-top: .2rem; font-size: .75rem; }
+    .loc-suggest li b { display: block; font-weight: 700; }
+    .loc-suggest li small { display: block; color: rgba(255,255,255,.45); font-size: .72rem; margin-top: .1rem; }
+    .loc-suggest li:hover, .loc-suggest li.is-active { background: rgba(22,163,74,.16); }
+    #client-mini-map.leaflet-container { background: #1e293b; font-family: inherit; z-index: 0; }
     body.sr-sticky-cart-visible { padding-bottom: 5.5rem; }
     @media (min-width: 768px) { body.sr-sticky-cart-visible { padding-bottom: 0; } }
     details summary::-webkit-details-marker { display: none; }
   </style>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+  <!-- Tema amarillo igual a la página principal (debe ir al final) -->
+  <link rel="stylesheet" href="styles/sr-tema-amarillo-cuenta.css?v=2026-10-17b">
 </head>
 <body>
   <!-- ═══ HEADER ══════════════════════════════════════════════════ -->
@@ -395,6 +492,7 @@
             <div>
               <div class="text-sm font-black text-white">Mis puntos</div>
               <div class="text-xs text-slate-500 mt-0.5 leading-snug">1&nbsp;pto&nbsp;·&nbsp;$10&nbsp;MXN</div>
+              <div id="dash-puntos-pendientes" class="hidden text-xs font-semibold text-emerald-400 mt-1 leading-snug"></div>
             </div>
           </div>
           <div class="space-y-2">
@@ -439,87 +537,87 @@
         </div>
       </div>
 
-      <!-- Map / address verifier -->
-      <div class="c2 p-5">
+      <!-- Ubicación de entrega (cliente-location.js) -->
+      <div class="c2 p-5" id="client-location-card">
         <div class="c2-h">
           <span class="c2-icon" style="background:rgba(56,189,248,.12);color:#38bdf8;"><i class="fas fa-map-location-dot"></i></span>
-          Verificar dirección en el mapa
+          Agregar dirección de entrega
         </div>
-        <!-- Collapsible instructions -->
-        <details class="mb-5 rounded-2xl overflow-hidden" style="border:1px solid rgba(255,255,255,.06);">
-          <summary class="px-4 py-3.5 cursor-pointer select-none text-sm font-bold text-slate-300 flex items-center gap-2.5"
-                   style="background:rgba(255,255,255,.04);">
-            <i class="fas fa-circle-info text-sky-400 text-xs"></i>
-            ¿Cómo funciona?
-            <i class="fas fa-chevron-down text-[10px] text-slate-600 ml-auto"></i>
-          </summary>
-          <div class="px-4 pb-4 pt-3" style="background:rgba(255,255,255,.02);">
-            <div class="grid gap-3 sm:grid-cols-2">
-              <div class="flex items-start gap-3 text-xs text-slate-400">
-                <span class="w-5 h-5 rounded-lg flex items-center justify-center font-black text-white text-[10px] shrink-0 mt-0.5" style="background:var(--cl-primary);">1</span>
-                <span>Escribe calle + número + colonia. Más detalle = más exactitud.</span>
+        <p class="text-xs text-slate-500 -mt-1 mb-4">Ubica tu casa en el mapa y te decimos al instante cuánto cuesta el envío: gratis a menos de 1 km, $20 de 1 a 2 km, $40 de 2 a 3 km y desde 3 km $40 + $7.50 por km extra (hasta 12 km).</p>
+
+        <div class="grid gap-5 lg:grid-cols-2">
+          <!-- Columna 1: buscar -->
+          <div class="flex flex-col gap-4">
+            <button id="client-geo-btn" type="button" class="loc-geo-btn">
+              <span class="loc-geo-icon"><i class="fas fa-location-crosshairs"></i></span>
+              <span class="flex flex-col items-start text-left">
+                <span class="text-sm font-black text-white">Usar mi ubicación actual</span>
+                <span class="text-[11px] text-sky-200/70">Lo más rápido si estás en casa</span>
+              </span>
+              <i class="fas fa-chevron-right text-xs text-sky-200/60 ml-auto"></i>
+            </button>
+
+            <div class="flex items-center gap-3 text-[10px] font-black uppercase tracking-widest text-slate-600">
+              <span class="h-px flex-1 bg-white/10"></span>o escribe tu dirección<span class="h-px flex-1 bg-white/10"></span>
+            </div>
+
+            <div>
+              <label class="c2-lbl" for="client-address-input">Calle, número y colonia</label>
+              <div class="relative">
+                <i class="fas fa-magnifying-glass absolute left-4 top-1/2 -translate-y-1/2 text-xs text-slate-500 pointer-events-none"></i>
+                <input id="client-address-input" type="text" class="c2-inp" style="padding-left:2.6rem;padding-right:6.5rem;"
+                  autocomplete="off" placeholder="Ej. Vicente Guerrero 19, Patria Libre" />
+                <button id="client-verify-btn" type="button" class="loc-search-btn">Buscar</button>
               </div>
-              <div class="flex items-start gap-3 text-xs text-slate-400">
-                <span class="w-5 h-5 rounded-lg flex items-center justify-center font-black text-white text-[10px] shrink-0 mt-0.5" style="background:#3b82f6;">2</span>
-                <span>Pulsa <strong class="text-slate-200">Verificar</strong> para ver el mapa y calcular costo.</span>
+              <p class="text-[11px] text-slate-600 mt-1.5">Elige una sugerencia de la lista o presiona <strong class="text-slate-400">Buscar</strong>.</p>
+            </div>
+
+            <!-- Resultado -->
+            <div id="client-location-result" class="loc-result" data-state="empty">
+              <div class="flex items-start gap-3">
+                <span class="loc-result-icon"><i class="fas fa-house"></i></span>
+                <div class="min-w-0 flex-1">
+                  <div class="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-0.5">Dirección</div>
+                  <div id="client-selected-address" class="text-sm font-bold text-white break-words">Aún no eliges una ubicación</div>
+                </div>
               </div>
-              <div class="flex items-start gap-3 text-xs text-slate-400">
-                <span class="w-5 h-5 rounded-lg flex items-center justify-center font-black text-white text-[10px] shrink-0 mt-0.5" style="background:#f59e0b;">3</span>
-                <span>Si el pin no es exacto, arrástralo. La dirección se actualiza sola.</span>
+              <div id="client-distance-result" class="loc-stats hidden"></div>
+            </div>
+
+            <!-- Detalles para el repartidor -->
+            <div id="client-location-details" class="flex flex-col gap-3 hidden">
+              <div>
+                <span class="c2-lbl">Guardar como</span>
+                <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Tipo de dirección">
+                  <label class="loc-chip"><input type="radio" name="client-address-label" value="Casa" checked class="sr-only"><i class="fas fa-house text-[11px]"></i> Casa</label>
+                  <label class="loc-chip"><input type="radio" name="client-address-label" value="Trabajo" class="sr-only"><i class="fas fa-briefcase text-[11px]"></i> Trabajo</label>
+                  <label class="loc-chip"><input type="radio" name="client-address-label" value="Otro" class="sr-only"><i class="fas fa-location-dot text-[11px]"></i> Otro</label>
+                </div>
               </div>
-              <div class="flex items-start gap-3 text-xs text-slate-400">
-                <span class="w-5 h-5 rounded-lg flex items-center justify-center font-black text-white text-[10px] shrink-0 mt-0.5" style="background:#8b5cf6;">4</span>
-                <span>Toca <strong class="text-slate-200">Agregar dirección</strong> para guardarla.</span>
+              <div>
+                <label class="c2-lbl" for="client-address-refs">Referencias para el repartidor <span class="normal-case font-semibold text-slate-600">(opcional)</span></label>
+                <textarea id="client-address-refs" rows="2" maxlength="160" class="c2-inp" style="resize:none;"
+                  placeholder="Ej. Casa azul de dos pisos, portón negro, frente a la tienda"></textarea>
               </div>
             </div>
-            <p class="mt-3 text-xs text-slate-600">
-              Costo: <strong class="text-slate-400">$8 por km</strong>. Si no encuentra tu calle, agrega una referencia cercana.
-            </p>
-            <div class="mt-3 space-y-1.5">
-              <div class="text-xs text-slate-500 rounded-xl px-3 py-2" style="background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06);">
-                "Coahuila 36, 10 de Mayo, Minatitlán, Veracruz"
-              </div>
-              <div class="text-xs text-slate-500 rounded-xl px-3 py-2" style="background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06);">
-                "Vicente Guerrero 19, Patria Libre, Minatitlán"
-              </div>
+
+            <div class="flex flex-col gap-2">
+              <button id="client-add-address-btn" type="button" disabled class="c2-btn w-full justify-center">
+                <i class="fas fa-check text-xs"></i>
+                Guardar dirección
+              </button>
+              <div id="client-save-msg" class="text-xs text-slate-500 min-h-[1rem]" aria-live="polite"></div>
             </div>
           </div>
-        </details>
 
-        <div class="grid gap-3 md:grid-cols-[1fr_auto] items-end mb-4">
-          <div>
-            <label class="c2-lbl" for="client-address-input">Tu dirección</label>
-            <input id="client-address-input" type="text" class="c2-inp"
-              placeholder="Ej. Vicente Guerrero 19, Patria Libre" />
+          <!-- Columna 2: mapa -->
+          <div id="client-map-section" class="relative">
+            <div id="client-mini-map" class="w-full loc-map"></div>
+            <div id="client-map-hint" class="loc-map-hint hidden">
+              <i class="fas fa-hand-pointer text-[11px]"></i>
+              Arrastra el pin hasta tu puerta para más precisión
+            </div>
           </div>
-          <button id="client-verify-btn" type="button" class="c2-btn w-full md:w-auto">
-            <i class="fas fa-magnifying-glass text-xs"></i>
-            Verificar
-          </button>
-        </div>
-
-        <div class="rounded-2xl p-4 mb-4" style="background:rgba(22,163,74,.07);border:1px solid rgba(22,163,74,.18);">
-          <div class="text-[10px] font-black text-emerald-500 uppercase tracking-widest mb-1.5">Dirección detectada</div>
-          <div id="client-selected-address" class="text-sm font-bold text-white">—</div>
-        </div>
-
-        <div id="client-map-section" class="hidden">
-          <div class="rounded-2xl p-3 mb-3 text-xs flex items-center gap-2"
-               style="background:rgba(56,189,248,.07);border:1px solid rgba(56,189,248,.15);color:#7dd3fc;">
-            <i class="fas fa-hand-pointer text-xs"></i>
-            Mueve el pin o haz clic en el mapa para ajustar tu ubicación exacta.
-          </div>
-          <div id="client-mini-map" class="w-full"
-               style="height:300px;border-radius:18px;overflow:hidden;border:1px solid rgba(255,255,255,.07);"></div>
-        </div>
-
-        <div id="client-distance-result" class="text-sm mt-3 text-slate-400"></div>
-        <div class="mt-4 flex flex-col sm:flex-row items-start sm:items-center gap-3">
-          <button id="client-add-address-btn" type="button" disabled class="c2-btn">
-            <i class="fas fa-plus text-xs"></i>
-            Agregar dirección
-          </button>
-          <div id="client-save-msg" class="text-xs text-slate-500"></div>
         </div>
       </div>
 
@@ -743,10 +841,13 @@
               ? '<span class="sr-badge sr-badge--success ml-2">Principal</span>'
               : '';
             const key = makeAddressKey(it);
+            const etiqueta = it && it.etiqueta ? String(it.etiqueta) : '';
+            const etiquetaIcon = { Casa: 'fa-house', Trabajo: 'fa-briefcase' }[etiqueta] || 'fa-location-dot';
             return `
               <div class="sr-card-soft p-3 sm:p-4">
                 <div class="flex items-start gap-3">
                   <div class="flex-1 min-w-0">
+                    ${etiqueta ? `<div class="text-[10px] font-black uppercase tracking-widest text-emerald-500 mb-1"><i class="fas ${etiquetaIcon} mr-1"></i>${escapeHtml(etiqueta)}</div>` : ''}
                     <h3 class="text-sm sm:text-base font-black text-gray-900 leading-snug break-words">
                       ${escapeHtml(formatted)}${badge}
                     </h3>
@@ -911,9 +1012,11 @@
             { btn: btnRewardEnvio, cost: 75 }
           ];
 
+          // Con una recompensa activa no se puede canjear otra (se perderían los puntos de la primera)
+          const hasActiveReward = !!(activeReward && activeReward.type);
           mapping.forEach(({ btn, cost }) => {
             if (!btn) return;
-            const enabled = safePoints >= cost;
+            const enabled = safePoints >= cost && !hasActiveReward;
             btn.disabled = !enabled;
             btn.classList.toggle('opacity-40', !enabled);
             btn.classList.toggle('cursor-not-allowed', !enabled);
@@ -1448,43 +1551,21 @@
             const rawOrders = await manager.getClientOrders(uid, telefonoFallback || null);
             const allOrders = (Array.isArray(rawOrders) ? rawOrders : []);
 
-            // Acreditar puntos automáticamente por pedido (SIN depender de "Pagado").
-            // Se ejecuta aquí (cuenta del cliente) porque el usuario está autenticado y tiene permisos.
+            // Los puntos los acredita el servidor (api/credit-points.js) cuando el pedido se marca como ENTREGADO.
+            // Aquí solo mostramos cuántos están "por acreditar" para que el cliente sepa que vienen en camino.
             try {
-              if (allOrders && allOrders.length && window.firebaseOrderManager && typeof window.firebaseOrderManager.updateOrder === 'function') {
-                for (const o of allOrders) {
-                  if (!o) continue;
-
-                  // Solo aplicar a pedidos nuevos (evita duplicar puntos de pedidos antiguos)
-                  const hasPointsEarnedField = typeof o.pointsEarned === 'number';
-                  if (!hasPointsEarnedField) continue;
-
-                  const credited = !!o.pointsCredited;
-                  const pointsAdded = Number(o.pointsAdded || 0);
-                  const shouldCredit = !credited || pointsAdded <= 0;
-
-                  // Si ya está marcado credited y pointsAdded>0, no volver a sumar
-                  if (!shouldCredit) continue;
-
-                  const total = Number(o.total || 0);
-                  if (!isFinite(total) || total <= 0) continue;
-
-                  // Sumar puntos al cliente autenticado
-                  const added = await manager.addPointsFromPaidOrderOnce(total, uid, o.id);
-                  if (Number(added || 0) > 0) {
-                    await window.firebaseOrderManager.updateOrder(o.id, {
-                      pointsCredited: true,
-                      pointsAdded: Number(added || 0),
-                      pointsCreditedAt: new Date().toISOString(),
-                      // Si el pedido venía por teléfono y no tenía clienteId, lo vinculamos para futuros filtros
-                      clienteId: uid
-                    });
-                  }
-                }
+              const pendingPoints = allOrders.reduce((sum, o) => {
+                if (!o || o.pointsCredited || typeof o.pointsEarned !== 'number') return sum;
+                // Solo pedidos en curso: los ya entregados/cancelados no se acreditan solos
+                if (/cancel|deliver|entreg/i.test(String(o.status || ''))) return sum;
+                return sum + Math.max(0, Math.floor(o.pointsEarned));
+              }, 0);
+              const pendingEl = byId('dash-puntos-pendientes');
+              if (pendingEl) {
+                pendingEl.textContent = pendingPoints > 0 ? `+${pendingPoints} por acreditar cuando recibas tu pedido` : '';
+                pendingEl.classList.toggle('hidden', pendingPoints <= 0);
               }
-            } catch (e) {
-              console.warn('No se pudieron acreditar puntos pendientes:', e);
-            }
+            } catch (_) {}
 
             const orders = allOrders.filter((o) => String(o?.status || '').toLowerCase() !== 'delivered');
 
@@ -1584,15 +1665,9 @@
     })();
   </script>
 
-  <script>
-    // Google Maps: API key (misma que paginaburger.html)
-    // Nota: maps-loader.js usará esta key si existe
-    window.GMAPS_API_KEY = window.GMAPS_API_KEY || 'AIzaSyBBl4jAWjUWqTZN9pZiyf44d6X1bVpKeIU';
-  </script>
+  <!-- Mapa de ubicación: Leaflet + OpenStreetMap (Google Maps tiene la facturación desactivada) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
   <script src="js/cliente-location.js"></script>
-  <script src="js/maps-loader.js"></script>
 
-  <!-- Chatbot flotante Burgy -->
-  <script src="js/sr-chatbot.js" defer></script>
 </body>
 </html>
