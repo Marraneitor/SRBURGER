@@ -59,6 +59,10 @@
   function toLocalUrl(src) {
     try {
       const url = new URL(src, location.href);
+      // Variante recortada (p. ej. Boneles-sinfondo.webp) que aún no se subió → foto normal
+      if (url.origin === location.origin && /-sinfondo\.webp$/i.test(url.pathname)) {
+        return url.pathname.replace(/-sinfondo\.webp$/i, '.webp');
+      }
       if (url.hostname !== 'firebasestorage.googleapis.com') return null;
       const match = url.pathname.match(/\/o\/(.+)$/);
       if (!match) return null;

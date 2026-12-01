@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- Respaldo de imágenes rotas (Firebase Storage → /img/productos → placeholder) -->
-    <script src="/js/sr-image-fallback.js?v=2026-10-15b"></script>
+    <script src="/js/sr-image-fallback.js?v=2026-12-01a"></script>
     <meta name="robots" content="noindex, nofollow">
     <title>Control de Envíos - SR & SRA BURGER</title>
     <script src="https://cdn.tailwindcss.com"></script>
@@ -3878,9 +3878,14 @@
         const label = document.getElementById('wa-status-label');
         if (!dot) return;
 
+        // WhatsApp solo corre en el servidor local (puerto 3010), no en Vercel:
+        // consultar el mismo servidor al que se envían las notificaciones.
+        const WA_STATUS_URL = ((location.port === '3010') ? '' : 'http://localhost:3010') + '/api/whatsapp/status';
+
         async function checkWA() {
+            if (document.hidden) return;
             try {
-                const r = await fetch('/api/whatsapp/status');
+                const r = await fetch(WA_STATUS_URL, { cache: 'no-store' });
                 if (!r.ok) throw new Error();
                 const j = await r.json();
                 if (j.connected) {
@@ -3898,11 +3903,14 @@
                 }
             } catch (_) {
                 dot.style.background = '#6b7280';
+                dot.title = 'Servidor de WhatsApp apagado (abre el lanzador en la computadora)';
+                if (label) label.textContent = 'WA';
             }
         }
 
         checkWA();
-        setInterval(checkWA, 10000);
+        setInterval(checkWA, 15000);
+        document.addEventListener('visibilitychange', checkWA);
     })();
     </script>
 </body>
