@@ -209,17 +209,17 @@ function priceLine(menu, line) {
     unit = Number(t.precio);
     if (t.productId != null) productId = t.productId;
   }
-  // Papas: "Papas Gajo M"
-  if (p.key === 'papas') {
+  // Papas: "Papas Gajo M" / "Papas complemento Gajo"
+  if (p.key === 'papas' || p.key === 'papas_burger') {
     const tipo = line.options.papas || '';
-    name = `Papas ${tipo} ${line.size || ''}`.replace(/\s+/g, ' ').trim();
-    const pid = p.productIdPor && p.productIdPor[`${tipo} ${line.size}`];
+    name = `${p.key === 'papas' ? 'Papas' : p.nombre} ${tipo} ${line.size || ''}`.replace(/\s+/g, ' ').trim();
+    const pid = p.productIdPor && p.productIdPor[`${tipo} ${line.size || ''}`.trim()];
     if (pid != null) productId = pid;
   } else if (line.size) {
     name = `${p.nombre} ${line.size}`;
   }
   const extras = Object.entries(line.options)
-    .filter(([k]) => !(p.key === 'papas' && k === 'papas'))
+    .filter(([k]) => !((p.key === 'papas' || p.key === 'papas_burger') && k === 'papas'))
     .map(([k, v]) => `${(menu.opciones[k] && menu.opciones[k].etiqueta) || k}: ${v}`);
   return {
     key: p.key,
@@ -234,4 +234,41 @@ function priceLine(menu, line) {
   };
 }
 
-module.exports = { loadMenu, normalize, parseOrderText, priceLine, resolveOption, resolveSize, aliasRegex, testAny };
+/**
+ * Aplica precios, descripciones y productos ocultos de la web (wa-live-menu.js) al menú del bot.
+ * Lo que no esté en la web conserva el precio del JSON.
+ */
+function applyLiveMenu(menu, live) {
+  if (!menu || !live || !live.size) return menu;
+  for (const p of menu.productos) {
+    const info = p.productId != null ? live.get(Number(p.productId)) : null;
+    if (info) {
+      if (!p.tamanos && Number.isFinite(info.price)) p.precio = info.price;
+      if (info.description) p.descripcion = info.description;
+      p._ocultoWeb = !p.ignorarOcultoWeb && info.hidden;
+    }
+    for (const t of p.tamanos || []) {
+      const ti = t.productId != null ? live.get(Number(t.productId)) : null;
+      if (ti && Number.isFinite(ti.price)) t.precio = ti.price;
+      if (ti && !p.descripcion && ti.description) p.descripcion = ti.description;
+      t._ocultoWeb = !!(ti && ti.hidden);
+    }
+    if (p.productIdPor) {
+      for (const [k, id] of Object.entries(p.productIdPor)) {
+        const pi = live.get(Number(id));
+        if (!pi || !Number.isFinite(pi.price)) continue;
+        const size = (p.tamanos || []).find(t => k.endsWith(' ' + t.nombre));
+        if (size) size.precio = pi.price;
+        else if (!p.tamanos) p.precio = pi.price;
+        if (!p.descripcion && pi.description) p.descripcion = pi.description;
+      }
+    }
+  }
+  return menu;
+}
+
+function isAvailable(product) {
+  return !!product && product.activo !== false && !product._ocultoWeb;
+}
+
+module.exports = { applyLiveMenu, isAvailable, loadMenu, normalize, parseOrderText, priceLine, resolveOption, resolveSize, aliasRegex, testAny };
