@@ -2,11 +2,12 @@
  * services/wa-order-bot.js
  * Bot de pedidos por WhatsApp de SR & SRA BURGER.
  *
- * Flujo: nombre → menú (imágenes) → pedido → "¿algo más?" (papas, aros, coca)
- *        → total sin envío → dirección escrita (o pin) → pedido a Control de envíos.
- * En Control de envíos se pone el costo de envío y se pulsa "Enviar": eso guarda
- * `waShippingFee` en el pedido, y este bot (que revisa cada 15 s) le escribe al
- * cliente el envío, el total y el tiempo de entrega.
+ * Flujo (solo servicio a domicilio, solo en horario):
+ *   nombre → menú (imágenes) → pedido → "¿algo más? aros o coca" → ubicación
+ *   → pedido a Control de envíos. Ahí se pone el costo de envío y "Enviar": eso guarda
+ *   `waShippingFee` en el pedido y el bot (revisa cada 15 s) le manda al cliente el
+ *   desglose con envío y le pregunta el método de pago (efectivo → con cuánto y cambio;
+ *   tarjeta; transferencia → datos y comprobante). Cierra con "en 45 min aprox".
  *
  * El estado de cada conversación vive en chat.pedidoBot (se guarda en data/wa-chats.json).
  * Si alguien del negocio escribe a mano en un chat, el bot se calla 2 horas en ese chat.
@@ -41,6 +42,24 @@ const ORDER_VERB_RE = /^(quiero|quisiera|me (das|da|regalas|mandas|pones)|dame|m
 const QUESTION_RE = /\b(traen?|incluyen?|vienen?)\b|^(que|cuanto|cuantos|cuanta|como|tienen|hay|traen?|incluyen?|lleva|llevan|de que)\b|que (trae|traen|lleva|llevan|tiene|tienen|incluye|incluyen)|ingredientes|cuanto (cuesta|cuestan|vale|valen|sale|salen|es)|precio/;
 const PAPAS_FAQ_RE = /papas|papitas/;
 const PAPAS_ASK_RE = /(incluy|trae|vien|lleva|tiene|con papas|sin papas)/;
+const CASH_RE = /(efectivo|cash|billete|en persona|contra ?entrega)/;
+const CARD_RE = /(tarjeta|terminal|debito|credito)/;
+const TRANSFER_RE = /(transferencia|transferir|deposito|spei|clabe)/;
+const CLOSED_NOTICE_MS = 6 * HOUR;
+
+// Horario (igual que js/sr-horario.js). 0 = domingo. [abre, cierra] en minutos.
+const CLOSE_MIN = 21 * 60 + 50;
+const SCHEDULE = { 0: [16 * 60, CLOSE_MIN], 1: null, 2: [18 * 60, CLOSE_MIN], 3: [18 * 60, CLOSE_MIN], 4: [18 * 60, CLOSE_MIN], 5: [18 * 60, CLOSE_MIN], 6: [16 * 60, CLOSE_MIN] };
+const SCHEDULE_TEXT = 'Martes a viernes de 6 PM a 9:50 PM, sábado y domingo de 4 PM a 9:50 PM (lunes descansamos)';
+function isOpenNow(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Mexico_City', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+  const get = t => (parts.find(p => p.type === t) || {}).value;
+  const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday'));
+  const min = Number(get('hour')) * 60 + Number(get('minute'));
+  const sch = SCHEDULE[day];
+  return !!(sch && min >= sch[0] && min < sch[1]);
+}
+
 const COMPLEMENT_ANSWER_RE = /(burger|hamburguesa|hot ?dog|complemento|25|para (la|mi|el|las|mis|los))/;
 
 const fmt = n => `$${Number(n || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 })}`;
@@ -182,7 +201,7 @@ class OrderBot {
     }
     const desc = p.descripcion || p.detalle || '';
     let txt = `*${p.nombre}* — ${price}${desc ? '\n' + desc : ''}`;
-    if (['burger', 'hotdog'].includes(p.tipo)) txt += `\n🍟 No incluye papas: agrégale gajo o francesas con cheddar por +${fmt(this._price('papas_burger'))}.`;
+    if (['burger', 'hotdog'].includes(p.tipo)) txt += `\n🍟 No incluye papas: puede agregarle gajo o francesas con cheddar por +${fmt(this._price('papas_burger'))}.`;
     if (!parser.isAvailable(p)) txt = `Por ahora no tenemos *${p.nombre}* 😔`;
     return txt;
   }
@@ -201,7 +220,7 @@ class OrderBot {
     const parts = keys.map(k => this._productInfo(k)).filter(Boolean);
     const canAdd = st.state === 'ordering' || st.state === 'more';
     if (canAdd) st.lastAsked = lines.filter(l => parser.isAvailable(this._product(l.key)));
-    await this._say(chat, parts.join('\n\n') + (canAdd && st.lastAsked.length ? '\n\n¿Te lo anoto? 😊' : ''));
+    await this._say(chat, parts.join('\n\n') + (canAdd && st.lastAsked.length ? '\n\n¿Se lo anoto? 😊' : ''));
     return true;
   }
 
@@ -253,7 +272,7 @@ class OrderBot {
         sent++;
       } catch (e) { console.error('[WA bot] Imagen menú:', e.message); }
     }
-    if (!sent) await this._say(chat, 'Puedes ver el menú completo en *srsburger.com* 🍔');
+    if (!sent) await this._say(chat, 'Puede ver el menú completo en *srsburger.com* 🍔');
   }
 
   // ── Mensajes propios (fromMe) ─────────────────────────────────────────
@@ -285,12 +304,23 @@ class OrderBot {
 
     const now = Date.now();
     const st = chat.pedidoBot || (chat.pedidoBot = { state: 'idle' });
+
+    // Fuera de horario: solo un aviso (cada 6 h); los pedidos ya en curso siguen
+    const enCurso = ['awaiting_shipping', 'ask_payment', 'ask_cash', 'done'].includes(st.state);
+    if (!enCurso && this._config.respetarHorario !== false && !isOpenNow()) {
+      if (!st.closedNoticeAt || now - st.closedNoticeAt > CLOSED_NOTICE_MS) {
+        st.closedNoticeAt = now;
+        try { await this._say(chat, `¡Hola! 😊 Por ahora estamos cerrados.\nNuestro horario: ${SCHEDULE_TEXT}.\nCon gusto le atendemos en ese horario 🍔`); } catch (_) {}
+        this.wa._scheduleChatsSave();
+      }
+      return true;
+    }
     if (st.humanUntil && now < st.humanUntil) return true;
 
     // Caducar conversaciones viejas
     const age = now - (st.updatedAt || 0);
     if (['ask_name', 'ordering', 'ask_option', 'more', 'ask_address'].includes(st.state) && age > CART_EXPIRE_MS) this._reset(st);
-    if (st.state === 'awaiting_shipping' && age > WAITING_EXPIRE_MS) this._reset(st);
+    if (['awaiting_shipping', 'ask_payment', 'ask_cash'].includes(st.state) && age > WAITING_EXPIRE_MS) this._reset(st);
     if (st.state === 'done' && age > DONE_QUIET_MS) this._reset(st);
 
     const loc = m?.message?.locationMessage || m?.message?.liveLocationMessage || null;
@@ -301,17 +331,21 @@ class OrderBot {
       // Pedir a una persona
       if (HUMAN_RE.test(t) && !['awaiting_shipping', 'done'].includes(st.state)) {
         chat.botPaused = true;
-        await this._say(chat, 'Claro 🙌 En un momento te atiende una persona.');
+        await this._say(chat, 'Claro 🙌 En un momento le atiende una persona.');
         return this._touch(st);
       }
 
-      // Horario / ubicación del local: responder sin cambiar el paso
-      if (!['ask_address', 'awaiting_shipping', 'done', 'ask_name'].includes(st.state)) {
-        const intent = this.wa._detectIntent(text);
-        if (intent === 'hours' || (intent === 'location' && st.state === 'idle')) {
-          const reply = this.wa._intentReply(intent);
-          if (reply) await this._say(chat, reply);
-          if (st.state === 'idle') return true;
+      // Horario / "¿dónde están?": solo servicio a domicilio (no se da la dirección del local)
+      if (['idle', 'ordering', 'more'].includes(st.state)) {
+        let reply = null;
+        if (/\b(horario|a que hora|hasta que hora|abren|cierran)\b/.test(t)) reply = `🕐 ${SCHEDULE_TEXT}.`;
+        else if (/(donde (estan|se ubican|quedan|se encuentran)|su (direccion|ubicacion)|(ir|pasar) por|recoger|sucursal|para llevar|comer ahi)/.test(t)) {
+          reply = 'Por ahora solo tenemos *servicio a domicilio* 🛵 Le llevamos su pedido hasta su casa.';
+        }
+        if (reply) {
+          await this._say(chat, reply);
+          if (st.state === 'idle') await this._start(chat, st, '');
+          return this._touch(st);
         }
       }
 
@@ -329,10 +363,12 @@ class OrderBot {
         case 'ask_option': await this._onOption(chat, st, text, t); break;
         case 'more': await this._onMore(chat, st, text, t); break;
         case 'ask_address': await this._onAddress(chat, st, text, loc); break;
+        case 'ask_payment': await this._onPayment(chat, st, text, t); break;
+        case 'ask_cash': await this._onCash(chat, st, text, t); break;
         case 'awaiting_shipping':
           if (!st.lastReminderAt || now - st.lastReminderAt > REMINDER_COOLDOWN_MS) {
             st.lastReminderAt = now;
-            await this._say(chat, 'Ya tenemos tu pedido 🙌 En un momento te confirmo el envío.');
+            await this._say(chat, 'Ya tenemos su pedido 🙌 En un momento le mando el total.');
           }
           return true; // no actualizar updatedAt para que caduque bien
         case 'done':
@@ -405,15 +441,15 @@ class OrderBot {
 
     if (!st.name) {
       st.state = 'ask_name';
-      await this._say(chat, `¡Hola! 👋 Bienvenido a *${this.menu.negocio}* 🍔\n¿Me compartes tu nombre?`);
+      await this._say(chat, `¡Hola! Sí, por supuesto 😊 Un gusto atenderle en *${this.menu.negocio}* 🍔\n¿Me regala su nombre?`);
       return;
     }
     const first = st.name.split(' ')[0];
     if (st.cart.length) {
-      await this._say(chat, `¡Hola, ${first}! 👋`);
+      await this._say(chat, `¡Hola, ${first}! 👋 Un gusto atenderle.`);
       await this._askPendingOrMore(chat, st);
     } else {
-      await this._say(chat, `¡Hola, ${first}! 👋 Qué gusto saludarte. Te paso el menú 👇`);
+      await this._say(chat, `¡Hola, ${first}! 👋 Sí, por supuesto, un gusto atenderle. Le paso el menú 👇`);
       await this._askOrder(chat, st);
     }
   }
@@ -423,7 +459,7 @@ class OrderBot {
     st.state = 'ordering';
     const note = st.pendingNote ? st.pendingNote + '\n\n' : '';
     st.pendingNote = null;
-    await this._say(chat, note + '¿Qué te gustaría pedir? Escríbelo así:\n_2 Premium con papas gajo y 1 Coca 600_');
+    await this._say(chat, note + '¿Qué le gustaría pedir? 😋\nPuede escribirlo así: _1 Premium con papas_');
   }
 
   async _onName(chat, st, text) {
@@ -435,7 +471,7 @@ class OrderBot {
     }
     const name = cleanName(text);
     if (!name) {
-      await this._say(chat, '¿Me dices tu nombre, por favor? 😊');
+      await this._say(chat, '¿Me regala su nombre, por favor? 😊');
       return;
     }
     st.name = name;
@@ -445,23 +481,25 @@ class OrderBot {
       await this._say(chat, `Mucho gusto, ${first} 🙌`);
       await this._askPendingOrMore(chat, st);
     } else {
-      await this._say(chat, `Mucho gusto, ${first} 🙌 Te paso el menú 👇`);
+      await this._say(chat, `Mucho gusto, ${first} 🙌 Le paso el menú 👇`);
       await this._askOrder(chat, st);
     }
   }
 
   async _onOrdering(chat, st, text, t) {
-    if (RESET_RE.test(t)) { st.cart = []; await this._say(chat, 'Listo, sin pedido 👍 Si se te antoja algo, aquí estoy.'); this._reset(st); return; }
+    if (RESET_RE.test(t)) { st.cart = []; await this._say(chat, 'Listo, sin pedido 👍 Aquí estamos cuando guste.'); this._reset(st); return; }
     if (YES_RE.test(t) && st.lastAsked && st.lastAsked.length) {
       const asked = st.lastAsked; st.lastAsked = null;
       this._take(st, asked);
       return this._askPendingOrMore(chat, st);
     }
     if (/\b(menu|carta)\b/.test(t)) { await this._askOrder(chat, st); return; }
-    const lines = parser.parseOrderText(this.menu, text);
+    let lines = parser.parseOrderText(this.menu, text);
+    const fromAsked = this._linesFromLastAsked(st, text, t, lines);
+    if (fromAsked) lines = fromAsked;
     if (!lines.length) {
       if (NO_RE.test(t) && !(st.cart || []).length) {
-        await this._say(chat, 'Va 👍 Aquí estoy cuando se te antoje.');
+        await this._say(chat, 'Va 👍 Aquí estamos cuando guste.');
         this._reset(st);
         return;
       }
@@ -470,6 +508,32 @@ class OrderBot {
     st.fails = 0;
     this._take(st, lines);
     await this._askPendingOrMore(chat, st);
+  }
+
+  /**
+   * Después de "¿qué trae la premium?": "1 con papas" / "dame 2" se refiere a ese producto.
+   * Devuelve los renglones a agregar o null.
+   */
+  _linesFromLastAsked(st, text, t, lines) {
+    const asked = st.lastAsked;
+    if (!asked || !asked.length) return null;
+    const onlyPapas = lines.every(l => l.key === 'papas' || l.key === 'papas_burger');
+    if (!onlyPapas) return null;
+    const qm = /^\s*(\d{1,2}|una?|uno|dos|tres|cuatro|cinco)\b/.exec(t);
+    const words = { un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5 };
+    if (!qm && !lines.length && !YES_RE.test(t)) return null;
+    const qty = qm ? (Number(qm[1]) || words[qm[1]] || 1) : null;
+    const out = asked.map(l => ({ ...l, qty: qty || l.qty, options: { ...l.options }, missing: [...l.missing] }));
+    const isMain = out.some(l => ['burger', 'hotdog'].includes(this._product(l.key)?.tipo));
+    for (const l of lines) {
+      if (isMain && /con papas|papas/.test(t)) {
+        out.push({ ...l, key: 'papas_burger', size: null, qty: qty || 1, missing: l.options.papas ? [] : ['papas'] });
+      } else {
+        out.push(l);
+      }
+    }
+    st.lastAsked = null;
+    return out;
   }
 
   /** Agrega renglones: quita lo no disponible y aplica la regla de papas complemento. */
@@ -486,10 +550,10 @@ class OrderBot {
     st.fails = (st.fails || 0) + 1;
     if (st.fails >= 3) {
       chat.botPaused = true;
-      await this._say(chat, 'Te paso con una persona para ayudarte 🙌 En un momento te responden.');
+      await this._say(chat, 'Le paso con una persona para ayudarle 🙌 En un momento le responden.');
       return;
     }
-    await this._say(chat, st.fails === 2 ? `${msg}\nSi prefieres, escribe *asesor*.` : msg);
+    await this._say(chat, st.fails === 2 ? `${msg}\nSi prefiere, escriba *asesor*.` : msg);
   }
 
   _addLines(st, lines) {
@@ -510,7 +574,7 @@ class OrderBot {
       const m = fmt(this._price('papas', 'M'));
       const xl = fmt(this._price('papas', 'XL'));
       return this._burgerCount(this._st || {}) > 0 && !line.aparte
-        ? `¿Las papas son *para tu burger* (+${fmt(this._price('papas_burger'))}, con cheddar) o una orden aparte: *M* ${m} o *XL* ${xl}?`
+        ? `¿Las papas son *para su burger* (+${fmt(this._price('papas_burger'))}, con cheddar) o una orden aparte: *M* ${m} o *XL* ${xl}?`
         : `¿Las papas *M* (${m}) o *XL* (${xl})?`;
     }
     if (what === 'size') {
@@ -519,7 +583,7 @@ class OrderBot {
       return `¿De qué tamaño ${p.tipo === 'bebida' ? 'la' : 'el'} ${p.nombre}? ${list}`;
     }
     const op = this.menu.opciones[what];
-    return `${label}${op ? op.pregunta : '¿Cuál prefieres?'}`;
+    return `${label}${op ? op.pregunta : '¿Cuál prefiere?'}`;
   }
 
   async _askPendingOrMore(chat, st) {
@@ -536,11 +600,11 @@ class OrderBot {
     }
     if (!st.cart.length) {
       st.state = 'ordering';
-      await this._say(chat, note + '¿Qué te gustaría pedir? 😊');
+      await this._say(chat, note + '¿Qué le gustaría pedir? 😊');
       return;
     }
     st.state = 'more';
-    await this._say(chat, note + this._summary(st) + '\n\n' + this._moreQuestion(st));
+    await this._say(chat, note + this._moreQuestion(st));
   }
 
   async _onOption(chat, st, text, t) {
@@ -585,8 +649,8 @@ class OrderBot {
       }
       if (filled) return this._askPendingOrMore(chat, st);
       st.optionFails = (st.optionFails || 0) + 1;
-      if (st.optionFails >= 3) { chat.botPaused = true; await this._say(chat, 'Te paso con una persona para ayudarte 🙌'); return; }
-      await this._say(chat, `Perdón, no te entendí 😅 ${this._questionFor(line, what)}`);
+      if (st.optionFails >= 3) { chat.botPaused = true; await this._say(chat, 'Le paso con una persona para ayudarle 🙌'); return; }
+      await this._say(chat, `Perdón, no le entendí 😅 ${this._questionFor(line, what)}`);
       return;
     }
     if (what === 'size') line.size = value; else line.options[what] = value;
@@ -620,16 +684,16 @@ class OrderBot {
   _moreQuestion(st) {
     const sugs = this._suggestions(st);
     st.sugs = sugs.map(s => s.key);
-    const emojis = ['1️⃣', '2️⃣', '3️⃣', '4️⃣'];
-    const list = sugs.map((s, i) => `${emojis[i]} ${s.texto} ${s.prefijo || ''}${fmt(this._price(s.key, s.tamano))}`).join('\n');
-    return `¿Algo más? 😋${list ? '\n' + list : ''}\nO escribe *no* para terminar.`;
+    const offer = sugs.map(s => `${s.texto} (${s.prefijo || ''}${fmt(this._price(s.key, s.tamano))})`);
+    const list = offer.length > 1 ? `${offer.slice(0, -1).join(', ')} o ${offer[offer.length - 1]}` : (offer[0] || '');
+    return `¡Ok, por supuesto! ✅ ¿Desea agregar algo más?${list ? ` Tenemos ${list} 😋` : ''}`;
   }
 
   async _onMore(chat, st, text, t) {
     if (RESET_RE.test(t)) {
       st.cart = [];
       st.state = 'ordering';
-      await this._say(chat, 'Listo, borré tu pedido 👍 ¿Qué te gustaría pedir?');
+      await this._say(chat, 'Listo, borré su pedido 👍 ¿Qué le gustaría pedir?');
       return;
     }
     // Números de las sugerencias: "1", "1 y 2", "1,3"
@@ -656,20 +720,26 @@ class OrderBot {
       this._take(st, asked);
       return this._askPendingOrMore(chat, st);
     }
-    const lines = parser.parseOrderText(this.menu, text);
+    let lines = parser.parseOrderText(this.menu, text);
+    const fromAsked = this._linesFromLastAsked(st, text, t, lines);
+    if (fromAsked) lines = fromAsked;
     if (lines.length) {
+      // Se ofreció Coca de 600: si no dice tamaño, es esa
+      for (const l of lines) {
+        if (l.key === 'coca' && l.missing.includes('size')) { l.size = '600 ml'; l.missing = l.missing.filter(x => x !== 'size'); }
+      }
       st.fails = 0;
       this._take(st, lines);
       return this._askPendingOrMore(chat, st);
     }
     if (NO_RE.test(t)) {
       st.state = 'ask_address';
-      const known = st.address ? `\n\nO escribe *misma* si es en ${st.address}` : '';
-      await this._say(chat, `Tu total *sin envío* es *${fmt(this._subtotal(st))}* 🧾\n\n📍 ¿Me escribes tu dirección? Calle, número, colonia y una referencia.${known}`);
+      const known = st.address ? `\nO escriba *misma* si es en ${st.address}` : '';
+      await this._say(chat, `Perfecto 👍 ¿Me comparte su ubicación? 📍\n(En WhatsApp: 📎 → Ubicación, o escriba su dirección con una referencia)${known}`);
       return;
     }
     if (YES_RE.test(t)) {
-      await this._say(chat, '¿Qué más te agrego? 😊');
+      await this._say(chat, '¿Qué más le agrego? 😊');
       return;
     }
     return this._notUnderstood(chat, st, 'No te entendí 😅 Escribe lo que quieras agregar o *no* para terminar.');
@@ -688,7 +758,7 @@ class OrderBot {
       } else {
         address = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
         if (address.length < 8 || !/[a-zA-ZáéíóúñÁÉÍÓÚÑ]/.test(address)) {
-          await this._say(chat, '¿Me escribes la dirección completa? Calle, número y colonia 🙏');
+          await this._say(chat, '¿Me comparte su ubicación 📍 o me escribe la dirección completa (calle, número y colonia)? 🙏');
           return;
         }
       }
@@ -704,7 +774,7 @@ class OrderBot {
     }
     this._registerClient(chat, st);
     const first = (st.name || '').split(' ')[0];
-    await this._say(chat, `¡Listo${first ? ', ' + first : ''}! ✅ Tu pedido quedó registrado.\nEn un momento te confirmo el total con envío 🛵`);
+    await this._say(chat, `¡Gracias${first ? ', ' + first : ''}! 🙌 En un momento le mando el total con envío 🛵`);
     st.state = 'awaiting_shipping';
     st.orderId = orderId;
     st.lastReminderAt = Date.now();
@@ -769,6 +839,75 @@ class OrderBot {
     return id;
   }
 
+  // ── Método de pago ────────────────────────────────────────────────────
+  _transferText() {
+    return String(this._config.transferencia || this.menu.transferencia || '').trim();
+  }
+
+  async _savePayment(st, data) {
+    if (!st.orderId) return;
+    try { await store.mergeDoc(`orders/${st.orderId}`, data); }
+    catch (e) { console.warn('[WA bot] Guardar pago:', e.message); }
+  }
+
+  async _finish(chat, st, prefix = '') {
+    const eta = this.menu.tiempoEntrega || '45 min';
+    await this._say(chat, `${prefix}En ${eta} aproximadamente estamos con usted 🛵\n¡Gracias por considerarnos! 🍔`);
+    st.state = 'done';
+  }
+
+  async _onPayment(chat, st, text, t) {
+    if (CASH_RE.test(t)) {
+      st.state = 'ask_cash';
+      await this._say(chat, `¿Con cuánto va a pagar? Para llevarle su cambio 💵 (su total es ${fmt(st.total)})`);
+      return;
+    }
+    if (CARD_RE.test(t)) {
+      await this._savePayment(st, { paymentMethod: 'Tarjeta', notes: 'Pedido por WhatsApp (bot) · Pago: Tarjeta' });
+      return this._finish(chat, st, 'Perfecto, pago con tarjeta al recibir 💳\n');
+    }
+    if (TRANSFER_RE.test(t)) {
+      const datos = this._transferText();
+      await this._savePayment(st, { paymentMethod: 'Transferencia', notes: 'Pedido por WhatsApp (bot) · Pago: Transferencia (esperando comprobante)' });
+      if (datos) {
+        await this._say(chat, `Perfecto 👍 Estos son los datos para transferencia:\n${datos}\n\nMonto: *${fmt(st.total)}*\nPor favor mándenos su comprobante a este mismo número 🙏`);
+        return this._finish(chat, st);
+      }
+      await this._say(chat, `Perfecto 👍 En un momento le pasamos los datos para transferencia. Monto: *${fmt(st.total)}*\nPor favor mándenos su comprobante a este mismo número 🙏`);
+      st.state = 'done';
+      st.humanUntil = Date.now() + 3 * HOUR; // los datos se mandan a mano
+      return;
+    }
+    await this._say(chat, '¿Paga en *efectivo*, *tarjeta* o *transferencia*? 😊');
+  }
+
+  async _onCash(chat, st, text, t) {
+    const total = Number(st.total || 0);
+    let amount = null;
+    if (/(exacto|justo|completo|cabal|sin cambio)/.test(t)) amount = total;
+    else {
+      const m = String(text || '').replace(/,(?=\d{3}\b)/g, '').match(/\d+(?:\.\d{1,2})?/);
+      if (m) amount = Number(m[0]);
+    }
+    if (amount == null || !isFinite(amount)) {
+      await this._say(chat, `¿Con cuánto va a pagar? Su total es *${fmt(total)}* 💵`);
+      return;
+    }
+    if (amount < total) {
+      await this._say(chat, `Su total es *${fmt(total)}* 😊 ¿Con cuánto va a pagar?`);
+      return;
+    }
+    const change = Number((amount - total).toFixed(2));
+    await this._savePayment(st, {
+      paymentMethod: 'Efectivo',
+      cashAmount: String(amount),
+      changeAmount: change.toFixed(2),
+      notes: `Pedido por WhatsApp (bot) · Pago: $${amount} | Cambio: $${change.toFixed(2)}`,
+    });
+    const prefix = change > 0 ? `Perfecto 👍 Le llevamos *${fmt(change)}* de cambio.\n` : 'Perfecto 👍 Pago exacto.\n';
+    return this._finish(chat, st, prefix);
+  }
+
   // ── Vigilar pedidos esperando costo de envío ─────────────────────────
   _ensureWatcher() {
     if (this._watchTimer) return;
@@ -803,14 +942,15 @@ class OrderBot {
         const fee = Number(order.waShippingFee) || 0;
         const subtotal = Number(order.subtotal || 0);
         const total = Number(order.total) > 0 ? Number(order.total) : subtotal + fee;
-        const eta = this.menu.tiempoEntrega || '45-50 min';
-        const msg = fee > 0
-          ? `Tu envío es de *${fmt(fee)}* 🛵\nTotal a pagar: *${fmt(total)}*\n\nEn ${eta} estamos con tu pedido; si es antes, te avisamos 🙌`
-          : `¡Tu envío va sin costo! 🎉\nTotal a pagar: *${fmt(total)}*\n\nEn ${eta} estamos con tu pedido; si es antes, te avisamos 🙌`;
+        const rows = (Array.isArray(order.items) ? order.items : [])
+          .map(it => `• ${Number(it.quantity || 1)} ${it.name} — ${fmt(it.price)}`);
+        rows.push(`• Envío — ${fee > 0 ? fmt(fee) : 'gratis 🎉'}`);
+        const msg = `Su pedido 🧾\n${rows.join('\n')}\n*Total: ${fmt(total)}*\n\n¿Cómo desea pagar? *Efectivo*, *tarjeta* o *transferencia* 💳`;
         try {
           await this._say(chat, msg);
           await store.mergeDoc(`orders/${st.orderId}`, { waShippingSentAt: new Date(), waShippingPending: false });
-          st.state = 'done';
+          st.state = 'ask_payment';
+          st.total = total;
           st.humanUntil = 0;
           this._touch(st);
         } catch (e) {

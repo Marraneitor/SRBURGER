@@ -1,30 +1,21 @@
 {
   "_info": "Menú del bot de WhatsApp (services/wa-order-bot.js). Precios, descripciones y productos ocultos se toman de la web (paginaburger.html: menuData + admin-settings/main en Firebase) usando 'productId'; los precios de aquí son respaldo si no hay internet. 'alias' = palabras que entiende el bot (sin acentos, minúsculas). 'activo': false lo apaga aunque esté en la web.",
   "negocio": "SR & SRA BURGER",
-  "tiempoEntrega": "45-50 min",
+  "tiempoEntrega": "45 min",
   "imagenesMenu": [
     "img/menu-whatsapp/menu-1.jpg",
     "img/menu-whatsapp/menu-2.jpg"
   ],
   "sugerencias": [
     {
-      "key": "papas_burger",
-      "texto": "Papas gajo o francesas para tu burger (con cheddar)",
-      "soloSiHay": [
-        "burger",
-        "hotdog"
-      ],
-      "prefijo": "+"
-    },
-    {
       "key": "aros",
       "tamano": "M",
-      "texto": "Aros de cebolla M"
+      "texto": "aros de cebolla"
     },
     {
       "key": "coca",
       "tamano": "600 ml",
-      "texto": "Coca-Cola 600 ml"
+      "texto": "Coca-Cola de 600"
     }
   ],
   "productos": [
@@ -663,5 +654,6 @@
   "reglas": {
     "papasComplemento": "Las hamburguesas y hotdogs NO incluyen papas. Se les pueden agregar papas gajo o francesas con queso cheddar líquido por +$25 la porción (solo como complemento de hamburguesa u hotdog, no se venden solas).",
     "papasSueltas": "Papas sueltas: M (medianas) y XL (extragrandes), gajo o francesas."
-  }
+  },
+  "transferencia": ""
 }

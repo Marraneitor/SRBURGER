@@ -53,7 +53,8 @@
         <div class="flex items-center gap-2 text-sm font-semibold text-emerald-300">
           <i class="fa-solid fa-circle-check text-base"></i>
           Envío ${money(order.waShippingFee)} enviado al cliente · Total ${money(orderTotals(order).total)}
-        </div>`;
+        </div>
+        ${order.paymentMethod && order.paymentMethod !== 'Por confirmar' ? `<div class="mt-1 text-sm text-slate-200"><i class="fa-solid fa-wallet mr-1 text-green-300"></i>Pago: <b>${esc(order.paymentMethod)}</b>${order.cashAmount ? ` · paga con ${money(order.cashAmount)} · cambio ${money(order.changeAmount)}` : ''}</div>` : '<div class="mt-1 text-xs text-slate-400">Esperando que el cliente elija cómo paga…</div>'}`;
     } else {
       shippingHtml = `
         <label for="wa-fee-${order.id}" class="block text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1">Costo de envío</label>
@@ -69,7 +70,7 @@
             <i class="fa-solid fa-paper-plane mr-1"></i> Enviar
           </button>
         </div>
-        ${requested ? `<div class="mt-2 text-xs text-amber-300"><i class="fa-solid fa-clock mr-1"></i>Guardado (${money(feeVal)}). El bot se lo manda al cliente en unos segundos; necesita el servidor de WhatsApp encendido.</div>` : '<div class="mt-2 text-xs text-slate-400">El cliente recibe: envío, total y "en 45-50 min estamos con tu pedido".</div>'}`;
+        ${requested ? `<div class="mt-2 text-xs text-amber-300"><i class="fa-solid fa-clock mr-1"></i>Guardado (${money(feeVal)}). El bot se lo manda al cliente en unos segundos; necesita el servidor de WhatsApp encendido.</div>` : '<div class="mt-2 text-xs text-slate-400">El cliente recibe el desglose con envío y el total, y el bot le pregunta cómo paga.</div>'}`;
     }
 
     return `
@@ -83,7 +84,7 @@
         <div class="text-sm text-slate-200 mb-3"><i class="fa-solid fa-location-dot text-green-300 mr-1"></i>${esc(address) || '<span class="text-slate-400">Sin dirección</span>'}</div>
         <button type="button" onclick="viewLocation('${order.id}')"
           class="w-full mb-3 py-3 rounded-full font-bold text-white bg-blue-600 hover:bg-blue-500 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 transition-all duration-200 shadow-md">
-          <i class="fa-solid fa-map-location-dot mr-2 text-lg"></i>Ver en Maps
+          <i class="fa-solid fa-route mr-2 text-lg"></i>Ver en Maps (ruta y distancia)
         </button>
         ${shippingHtml}
       </div>`;

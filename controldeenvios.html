@@ -753,7 +753,7 @@
     </div>
 
     <!-- Firebase Configuration -->
-    <script src="js/sr-wa-tools.js?v=2026-12-01a"></script>
+    <script src="js/sr-wa-tools.js?v=2026-12-02a"></script>
     <script type="module" src="js/firebase-config.js"></script>
     
     <script>
@@ -3143,20 +3143,28 @@
             if (!order || !order.customer) return;
 
             const coords = order.customer.coordinates;
-            let url = '';
+            let destination = '';
 
             if (coords && typeof coords.lat === 'number' && typeof coords.lng === 'number') {
-                const q = `${coords.lat},${coords.lng}`;
-                url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
+                destination = `${coords.lat},${coords.lng}`;
             } else if (order.customer.address) {
-                url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.customer.address)}`;
+                destination = String(order.customer.address);
             } else {
                 showNotification('Este pedido no tiene dirección para mostrar en el mapa', 'error');
                 return;
             }
 
+            // Ruta desde el local hasta el cliente (Maps muestra la distancia y el tiempo)
+            let origin = 'Coahuila 36, 10 de Mayo, 96740 Minatitlán, Veracruz';
+            try {
+                const cfg = getRuntimeRestaurantConfig();
+                const addr = cfg && cfg.contact && cfg.contact.address;
+                if (addr && addr.fullAddress) origin = String(addr.fullAddress);
+            } catch (_) {}
+            const url = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&travelmode=driving`;
+
             window.open(url, '_blank');
-            showNotification('Abriendo ubicación en Google Maps', 'success');
+            showNotification('Abriendo la ruta en Google Maps', 'success');
         }
 
         // Contactar cliente por WhatsApp
