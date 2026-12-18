@@ -54,3 +54,6 @@ js/gmaps-key.local.js
 
 # WhatsApp auth (credentials - DO NOT COMMIT)
 data/wa-auth/
+
+# WhatsApp API oficial: token de Meta (DO NOT COMMIT)
+data/wa-cloud.json
