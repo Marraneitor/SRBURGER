@@ -83,6 +83,22 @@
       <p id="avisoModo" class="hidden text-sm rounded-2xl p-3 bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"></p>
     </section>
 
+    <!-- Clave de administrador -->
+    <section id="secClave" class="hidden glass-effect rounded-3xl shadow-md p-5 space-y-3">
+      <h2 class="text-lg font-bold">Clave de administrador</h2>
+      <p class="text-sm leading-relaxed text-gray-600 dark:text-gray-300">Es la misma clave que usa Control de envíos. Se guarda solo en este navegador.</p>
+      <form id="formClave" class="flex flex-wrap gap-3">
+        <label for="inpClave" class="sr-only">Clave de administrador</label>
+        <input id="inpClave" type="password" autocomplete="off" required
+          class="flex-1 min-w-0 px-4 py-2 rounded-2xl bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-500 transition-all duration-200">
+        <button id="btnClave" type="submit"
+          class="btn-primary inline-flex items-center gap-2 px-5 py-2 rounded-full text-white font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400 active:scale-95">
+          <i class="fa-solid fa-key text-sm"></i> Guardar
+        </button>
+      </form>
+      <p id="msgClave" class="text-sm text-amber-700 dark:text-amber-300" role="status" aria-live="polite"></p>
+    </section>
+
     <!-- Paso 1 -->
     <section class="glass-effect rounded-3xl shadow-md p-5 space-y-3">
       <h2 class="text-lg font-bold">1. Conectar con Meta</h2>
@@ -144,26 +160,36 @@
     let estado = null;
 
     // ── Clave de administrador (misma que usa Control de envíos) ──
-    function getAdminKey(force = false) {
-      let key = '';
-      try { key = localStorage.getItem('sr_admin_key') || ''; } catch (_) {}
-      if (!key || force) {
-        const entered = (window.prompt('Clave de administrador del servidor (ADMIN_KEY):') || '').trim();
-        if (entered) {
-          key = entered;
-          try { localStorage.setItem('sr_admin_key', entered); } catch (_) {}
-        }
-      }
-      return key;
+    function getAdminKey() {
+      try { return localStorage.getItem('sr_admin_key') || ''; } catch (_) { return ''; }
     }
+    function pedirClave(msg) {
+      $('secClave').classList.remove('hidden');
+      $('msgClave').textContent = msg || '';
+    }
+    $('formClave').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const entered = $('inpClave').value.trim();
+      if (!entered) return;
+      try { localStorage.setItem('sr_admin_key', entered); } catch (_) {}
+      $('inpClave').value = '';
+      $('secClave').classList.add('hidden');
+      cargar();
+    });
 
-    async function api(method, url, body, retry = true) {
+    async function api(method, url, body) {
+      const key = getAdminKey();
+      if (!key) { pedirClave(''); throw new Error('Escriba la clave de administrador.'); }
       const res = await fetch(url, {
         method,
-        headers: { 'Content-Type': 'application/json', 'x-admin-key': getAdminKey() },
+        headers: { 'Content-Type': 'application/json', 'x-admin-key': key },
         body: body ? JSON.stringify(body) : undefined,
       });
-      if (res.status === 401 && retry) { getAdminKey(true); return api(method, url, body, false); }
+      if (res.status === 401) {
+        try { localStorage.removeItem('sr_admin_key'); } catch (_) {}
+        pedirClave('La clave no es correcta. Intente de nuevo.');
+        throw new Error('Clave de administrador incorrecta.');
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok === false) throw new Error(data.error || `Error ${res.status}`);
       return data;
@@ -289,7 +315,6 @@
 
     async function sincronizar(tipo) {
       const nombre = tipo === 'history' ? 'historial' : 'contactos';
-      if (!window.confirm(`Meta solo deja sincronizar ${nombre} una vez. ¿Continuar? Deje la app de WhatsApp Business abierta.`)) return;
       $('msgSync').textContent = `Pidiendo ${nombre}…`;
       try {
         await api('POST', '/api/whatsapp/cloud/sync', { tipo });
