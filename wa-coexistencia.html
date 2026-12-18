@@ -302,6 +302,12 @@
         if (response?.authResponse?.code) {
           alta.code = response.authResponse.code;
           intentarAlta();
+          // Meta a veces reutiliza el permiso anterior y no muestra los pasos de WhatsApp
+          setTimeout(() => {
+            if (alta.enviado || alta.waba_id) return;
+            alta.code = null;
+            $('msgConectar').textContent = 'Meta cerró la ventana sin mostrar los pasos de WhatsApp. Pulse de nuevo y elija "Editar configuración" en vez de "Continuar como…".';
+          }, 4000);
         } else if (!alta.enviado) {
           $('msgConectar').textContent = 'No se completó el inicio de sesión con Meta.';
         }
