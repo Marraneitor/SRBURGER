@@ -8,10 +8,12 @@ const express = require('express');
 const cors = require('cors');
 const dotenv = require('dotenv');
 const firebaseAdmin = require('firebase-admin');
-const { getInstance: getWAService } = require('./services/whatsapp');
 
-// Cargar siempre el .env del directorio del proyecto (evita fallos si se ejecuta desde otra ruta)
+// Cargar siempre el .env del directorio del proyecto (evita fallos si se ejecuta desde otra ruta).
+// Va ANTES de cargar services/whatsapp: ese módulo lee WA_MODE al cargarse.
 dotenv.config({ path: nodePath.join(__dirname, '.env') });
+
+const { getInstance: getWAService } = require('./services/whatsapp');
 
 const app = express();
 const DEFAULT_PORT = Number(process.env.PORT) || 3000;
