@@ -45,7 +45,8 @@ const PAPAS_ASK_RE = /(incluy|trae|vien|lleva|tiene|con papas|sin papas)/;
 const CASH_RE = /(efectivo|cash|billete|en persona|contra ?entrega)/;
 const CARD_RE = /(tarjeta|terminal|debito|credito)/;
 const TRANSFER_RE = /(transferencia|transferir|deposito|spei|clabe)/;
-const CLOSED_NOTICE_MS = 6 * HOUR;
+const CLOSED_MENU_MS = 30 * MIN;      // cerrado: aviso de horario + menú, máximo cada 30 min por chat
+const CLOSED_REMINDER_MS = 2 * MIN;   // cerrado: entre medio, recordatorio corto máximo cada 2 min
 
 // Horario (igual que js/sr-horario.js). 0 = domingo. [abre, cierra] en minutos.
 const CLOSE_MIN = 21 * 60 + 50;
@@ -58,6 +59,24 @@ function isOpenNow(date = new Date()) {
   const min = Number(get('hour')) * 60 + Number(get('minute'));
   const sch = SCHEDULE[day];
   return !!(sch && min >= sch[0] && min < sch[1]);
+}
+
+/** Cuándo se abre la próxima vez, en palabras: "hoy a las 6 PM", "mañana a las 4 PM", "el martes a las 6 PM". */
+function nextOpeningText(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Mexico_City', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+  const get = t => (parts.find(p => p.type === t) || {}).value;
+  const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday'));
+  const min = Number(get('hour')) * 60 + Number(get('minute'));
+  const names = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+  const hourText = m => { const h = Math.floor(m / 60), mm = m % 60; return `${h % 12 || 12}${mm ? ':' + String(mm).padStart(2, '0') : ''} ${h >= 12 ? 'PM' : 'AM'}`; };
+  for (let i = 0; i < 8; i++) {
+    const d = (day + i) % 7;
+    const sch = SCHEDULE[d];
+    if (!sch || (i === 0 && min >= sch[0])) continue;
+    const when = i === 0 ? 'hoy' : i === 1 ? 'mañana' : `el ${names[d]}`;
+    return `${when} a las ${hourText(sch[0])}`;
+  }
+  return '';
 }
 
 const COMPLEMENT_ANSWER_RE = /(burger|hamburguesa|hot ?dog|complemento|25|para (la|mi|el|las|mis|los))/;
@@ -305,17 +324,31 @@ class OrderBot {
     const now = Date.now();
     const st = chat.pedidoBot || (chat.pedidoBot = { state: 'idle' });
 
-    // Fuera de horario: solo un aviso (cada 6 h); los pedidos ya en curso siguen
+    // Si alguien del negocio tomó el chat a mano, el bot no se mete (tampoco fuera de horario)
+    if (st.humanUntil && now < st.humanUntil) return true;
+
+    // Fuera de horario: avisa el horario y manda el menú, pero NO levanta pedidos.
+    // Los pedidos que ya estaban en curso siguen su flujo.
     const enCurso = ['awaiting_shipping', 'ask_payment', 'ask_cash', 'done'].includes(st.state);
     if (!enCurso && this._config.respetarHorario !== false && !isOpenNow()) {
-      if (!st.closedNoticeAt || now - st.closedNoticeAt > CLOSED_NOTICE_MS) {
-        st.closedNoticeAt = now;
-        try { await this._say(chat, `¡Hola! 😊 Por ahora estamos cerrados.\nNuestro horario: ${SCHEDULE_TEXT}.\nCon gusto le atendemos en ese horario 🍔`); } catch (_) {}
-        this.wa._scheduleChatsSave();
-      }
+      const abre = nextOpeningText();
+      try {
+        if (!st.closedNoticeAt || now - st.closedNoticeAt > CLOSED_MENU_MS) {
+          if (!['idle', 'ask_name'].includes(st.state)) this._reset(st); // un carrito a medias no se queda abierto
+          st.closedNoticeAt = now;
+          st.closedReminderAt = now;
+          this.wa._scheduleChatsSave();
+          await this._say(chat, `¡Hola! 😊 Por ahora estamos cerrados${abre ? ` y abrimos ${abre}` : ''}.\nNuestro horario: ${SCHEDULE_TEXT}.\n\nLe comparto el menú para que lo vaya viendo 🍔`);
+          await this._sendMenu(chat);
+          await this._say(chat, `Para pedir, escríbanos ${abre || 'en nuestro horario'} y con gusto tomamos su pedido 🙌`);
+        } else if (!st.closedReminderAt || now - st.closedReminderAt > CLOSED_REMINDER_MS) {
+          st.closedReminderAt = now;
+          this.wa._scheduleChatsSave();
+          await this._say(chat, `Por ahora estamos cerrados y no podemos tomar pedidos 🙏 Abrimos ${abre || 'en nuestro horario'}. Arriba le dejé el menú.`);
+        }
+      } catch (e) { console.error('[WA bot] Aviso de cerrado:', e.message); }
       return true;
     }
-    if (st.humanUntil && now < st.humanUntil) return true;
 
     // Caducar conversaciones viejas
     const age = now - (st.updatedAt || 0);
