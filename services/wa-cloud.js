@@ -94,6 +94,8 @@ class CloudTransport {
       altaEn: this.state.onboardedAt || null,
       sincronizacion: this.state.syncs || {},
       ultimoWebhook: this.lastWebhookAt || null,
+      webhookUrl: this.webhookUrl || null,
+      webhookRegistrado: !!this.webhookUrl && this.state.webhookRegistrado === this.webhookUrl,
       ultimoError: this.lastError,
       appSecret: !!env('META_APP_SECRET'),
       verifyToken: !!env('WA_VERIFY_TOKEN'),
@@ -378,11 +380,12 @@ class CloudTransport {
 
     // Si la app de Meta ya manda sus webhooks a otro sistema, WA_WEBHOOK_URL hace que SOLO esta
     // cuenta de WhatsApp los mande a este servidor (override por cuenta), sin tocar el webhook de la app.
-    const webhookUrl = env('WA_WEBHOOK_URL');
+    const webhookUrl = this.webhookUrl;
     const override = webhookUrl
       ? { override_callback_uri: webhookUrl, verify_token: env('WA_VERIFY_TOKEN') }
       : undefined;
     await this._graph('POST', `${wabaId}/subscribed_apps`, { token, body: override });
+    if (webhookUrl) this.state.webhookRegistrado = webhookUrl;
 
     let info = {};
     try { info = await this._graph('GET', `${phoneNumberId}?fields=display_phone_number,verified_name,is_on_biz_app,platform_type`, { token }); }
@@ -401,6 +404,27 @@ class CloudTransport {
     this._saveState();
     console.log(`✅ [WA cloud] Alta completa: ${info.display_phone_number || phoneNumberId} is_on_biz_app=${info.is_on_biz_app} platform=${info.platform_type}`);
     return { ...info, phoneNumberId, wabaId };
+  }
+
+  /** URL pública del webhook: la del túnel automático (services/wa-tunnel.js) o la fija del .env. */
+  get webhookUrl() { return this._tunnelWebhookUrl || env('WA_WEBHOOK_URL') || ''; }
+
+  /**
+   * Cambia la URL a la que Meta manda los mensajes de ESTA cuenta (override por cuenta).
+   * La usa el túnel automático cada vez que la dirección pública cambia. Meta verifica la
+   * URL en ese momento, así que el servidor ya debe responder por ella.
+   */
+  async setWebhookUrl(url) {
+    this._tunnelWebhookUrl = url;
+    if (!this.isConfigured() || !this.wabaId) return { registrado: false, motivo: 'sin alta' };
+    if (this.state.webhookRegistrado === url) return { registrado: true, sinCambios: true };
+    await this._graph('POST', `${this.wabaId}/subscribed_apps`, {
+      body: { override_callback_uri: url, verify_token: env('WA_VERIFY_TOKEN') },
+    });
+    this.state.webhookRegistrado = url;
+    this._saveState();
+    console.log('✅ [WA cloud] Meta ya manda los mensajes a la nueva dirección del túnel');
+    return { registrado: true };
   }
 
   /**

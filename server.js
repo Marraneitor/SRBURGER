@@ -2200,5 +2200,13 @@ app.listen(PORT, '0.0.0.0', () => {
   printAddresses(PORT);
   // Iniciar servicio de WhatsApp al arrancar
   try { getWAService().init(); } catch (e) { console.error('WhatsApp init error:', e.message); }
+  // Túnel automático del webhook (WA_TUNNEL=cloudflared): avisa a Meta cada vez que cambia la dirección
+  try {
+    const wa = getWAService();
+    if (wa.cloud) {
+      const { startWebhookTunnel } = require('./services/wa-tunnel');
+      startWebhookTunnel({ port: PORT, onUrl: (url) => wa.cloud.setWebhookUrl(url) });
+    }
+  } catch (e) { console.error('Túnel init error:', e.message); }
 });
 
