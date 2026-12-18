@@ -19,6 +19,8 @@
  *   WA_VERIFY_TOKEN               texto que se pega en "Verify token" del webhook en Meta
  *   WA_ES_CONFIG_ID               configuración de Embedded Signup (Facebook Login for Business)
  *   WA_GRAPH_VERSION              opcional, por defecto v24.0
+ *   WA_WEBHOOK_URL                opcional: URL pública completa del webhook de ESTE servidor. Úsala cuando
+ *                                 la app de Meta ya tiene otro webhook; se aplica solo a la cuenta que se da de alta
  *   WA_CLOUD_TOKEN, WA_CLOUD_PHONE_ID, WA_CLOUD_WABA_ID
  *                                 opcionales: si no están, se usan los que guarda el alta
  *                                 (data/wa-cloud.json, NO se sube a git)
@@ -374,7 +376,13 @@ class CloudTransport {
     if (!res.ok || !tok.access_token) throw new Error(`No se pudo obtener el token: ${tok.error?.message || res.status}`);
     const token = tok.access_token;
 
-    await this._graph('POST', `${wabaId}/subscribed_apps`, { token });
+    // Si la app de Meta ya manda sus webhooks a otro sistema, WA_WEBHOOK_URL hace que SOLO esta
+    // cuenta de WhatsApp los mande a este servidor (override por cuenta), sin tocar el webhook de la app.
+    const webhookUrl = env('WA_WEBHOOK_URL');
+    const override = webhookUrl
+      ? { override_callback_uri: webhookUrl, verify_token: env('WA_VERIFY_TOKEN') }
+      : undefined;
+    await this._graph('POST', `${wabaId}/subscribed_apps`, { token, body: override });
 
     let info = {};
     try { info = await this._graph('GET', `${phoneNumberId}?fields=display_phone_number,verified_name,is_on_biz_app,platform_type`, { token }); }
