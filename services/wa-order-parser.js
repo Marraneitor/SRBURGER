@@ -69,37 +69,106 @@ function loadMenu() {
 // Palabras que el bot también entiende fuera del menú (pago, preguntas frecuentes)
 const EXTRA_VOCAB = ['hamburguesa', 'efectivo', 'tarjeta', 'transferencia', 'ubicacion', 'horario', 'asesor', 'domicilio', 'mediana', 'grande'];
 // Palabras comunes que se parecen a algo del menú y NO deben corregirse
-const COMMON_WORDS = new Set(['mando', 'manda', 'mande', 'mandar', 'mandas', 'ordeno', 'ordena', 'orden', 'ordenar', 'tengo', 'vengo', 'huevo', 'huevos',
-  'fresca', 'fresco', 'fritos', 'frito', 'todos', 'todas', 'dudas', 'cambio', 'cosas', 'calle', 'casas', 'como', 'quiero', 'quiere',
-  'quedo', 'queda', 'quede', 'puedo', 'puede', 'pueden', 'tiene', 'tienen', 'trae', 'traen', 'viene', 'vienen', 'lleva', 'llevan', 'llevo',
-  'gracias', 'buenas', 'buenos', 'tardes', 'noches', 'favor', 'porfa', 'porfavor', 'amiga', 'amigas', 'perra', 'perros', 'extras',
-  'cuanto', 'cuantos', 'cuanta', 'cuesta', 'cuestan', 'costo', 'precio', 'precios', 'envio', 'envios', 'pedido', 'pedir', 'pedidos',
-  'tambien', 'nomas', 'nadamas', 'seria', 'serian', 'ahora', 'luego', 'antes', 'despues', 'listo', 'lista', 'misma', 'mismo',
-  'salsa', 'salsas', 'carne', 'carnes', 'pollo', 'media', 'medio', 'doble', 'dobles', 'triples', 'grandes', 'chica', 'chico',
-  'colonia', 'numero', 'entre', 'esquina', 'frente', 'junto', 'cerca', 'donde', 'cuando', 'porque', 'hasta', 'desde', 'sobre',
-  'combos', 'caros', 'claro', 'clara', 'bolas', 'bolsa', 'bolsas', 'queso', 'quesos', 'pagar', 'pagare', 'pagos', 'tarde', 'tardan', 'tarda',
-  'persona', 'personas']);
+// ("me PASAS el menú" no son papas, "CUATRO premium" no es un cuarto, "soy CLIENTE" no es caliente)
+const COMMON_WORDS = new Set([
+  'mando', 'manda', 'mande', 'mandar', 'mandas', 'ordeno', 'ordena', 'orden', 'ordenar', 'tengo', 'vengo', 'huevo', 'huevos', 'fresca', 'fresco',
+  'fritos', 'frito', 'todos', 'todas', 'dudas', 'cambio', 'cosas', 'calle', 'casas', 'como', 'quiero', 'quiere', 'quedo', 'queda', 'quede', 'puedo',
+  'puede', 'pueden', 'tiene', 'tienen', 'trae', 'traen', 'viene', 'vienen', 'lleva', 'llevan', 'llevo', 'gracias', 'buenas', 'buenos', 'tardes',
+  'noches', 'favor', 'porfa', 'porfavor', 'amiga', 'amigas', 'perra', 'perros', 'extras', 'cuanto', 'cuantos', 'cuanta', 'cuesta', 'cuestan', 'costo',
+  'precio', 'precios', 'envio', 'envios', 'pedido', 'pedir', 'pedidos', 'tambien', 'nomas', 'nadamas', 'seria', 'serian', 'ahora', 'luego', 'antes',
+  'despues', 'listo', 'lista', 'misma', 'mismo', 'salsa', 'salsas', 'carne', 'carnes', 'pollo', 'media', 'medio', 'doble', 'dobles', 'triples',
+  'grandes', 'chica', 'chico', 'colonia', 'numero', 'entre', 'esquina', 'frente', 'junto', 'cerca', 'donde', 'cuando', 'porque', 'hasta', 'desde',
+  'sobre', 'combos', 'caros', 'claro', 'clara', 'bolas', 'bolsa', 'bolsas', 'queso', 'quesos', 'pagar', 'pagare', 'pagos', 'tarde', 'tardan', 'tarda',
+  'persona', 'personas', 'cuatro', 'cinco', 'siete', 'nueve', 'trece', 'catorce', 'quince', 'veinte', 'treinta', 'pasas', 'pasan', 'pasar', 'pasos',
+  'pasame', 'paseme', 'pasen', 'cliente', 'clientes', 'familia', 'familias', 'frias', 'fria', 'frio', 'frios', 'fruta', 'frutas', 'chida', 'chido',
+  'chidas', 'chidos', 'checa', 'checas', 'checo', 'checar', 'checan', 'checame', 'checale', 'checalo', 'choca', 'chocas', 'choco', 'chocan', 'chiva',
+  'chivas', 'chivo', 'chivos', 'quiso', 'quise', 'sencillo', 'sencillos', 'gallo', 'gallos', 'pero', 'arroz', 'semilla', 'semillas', 'balcon', 'balon',
+  'norma', 'medina', 'sevilla', 'altas', 'alta', 'alto', 'altos', 'aleta', 'aletas', 'alias', 'grano', 'granos', 'pedro', 'paleta', 'paletas',
+  'palita', 'palitas', 'aloja', 'union', 'frota', 'frotas', 'cerdo', 'cerro', 'medico', 'medicos', 'mexicana', 'mexicano', 'perdona', 'perdon',
+  'perdone', 'perdoname', 'premio', 'premios', 'banquete', 'medicina', 'guapa', 'guapo', 'viola', 'arcos', 'cocoa', 'hueco', 'tapas', 'capas', 'mapas',
+  'credito', 'creditos', 'bendito', 'benditos', 'regreso', 'regresa', 'picaste', 'valiente', 'bajito', 'piquete', 'pesos', 'franceses',
+]);
 
-/** Distancia de edición (con letras volteadas como un solo error), cortada en `max`. */
-function editDistance(a, b, max) {
-  if (Math.abs(a.length - b.length) > max) return max + 1;
+// Teclado QWERTY: dónde está cada tecla, para saber si dos letras son vecinas (un dedo que cae en la de al lado)
+const KEY_POS = {};
+['qwertyuiop', 'asdfghjkl', 'zxcvbnm'].forEach((row, r) => [...row].forEach((ch, i) => { KEY_POS[ch] = [i + [0, 0.25, 0.75][r], r]; }));
+function nearKeys(a, b) {
+  const p = KEY_POS[a];
+  const q = KEY_POS[b];
+  return !!p && !!q && a !== b && Math.abs(p[1] - q[1]) <= 1 && Math.abs(p[0] - q[0]) <= 1;
+}
+
+/**
+ * Cómo suena una palabra: quita lo que no cambia el sonido para quien escribe rápido.
+ * "amburgesa" y "hamburguesa" quedan igual; también "sensiya"/"sencilla", "papaz"/"papas", "keso"/"queso".
+ */
+function soundKey(word, soft = false) {
+  const key = word
+    .replace(/sh/g, 'ch')
+    .replace(/(^|[^c])h/g, '$1')                 // la h no suena (la de "ch" sí)
+    .replace(/qu(?=[ei])/g, 'k').replace(/q/g, 'k')
+    .replace(/gu(?=[ei])/g, 'g')                 // "gue" → "ge": así lo escribe quien pone "amburgesa"
+    .replace(/c(?=[ei])/g, 's').replace(/c(?!h)/g, 'k')
+    .replace(/z/g, 's')
+    .replace(/v/g, 'b')
+    .replace(/w/g, 'u').replace(/gu(?=a)/g, 'u') // "wacamole", "guacamole", "huacamole"
+    .replace(/n(?=[bp])/g, 'm')                  // "conbo"
+    .replace(/g(?=[ei])/g, 'j')                  // "targeta"
+    .replace(/m$/, 'n');                         // "premiun"
+  // La clave suave deja la "ll" como está: "sensila" es "sencilla" con una l de menos
+  return (soft ? key : key.replace(/ll/g, 'y').replace(/y/g, 'i')) // "seboya", "hawayana"
+    .replace(/([^rl])\1+/g, '$1');               // letras repetidas: "pappas" ("rr" y "ll" sí cambian el sonido)
+}
+
+const NOT_TYPO = 99;
+const SIMILAR_VOWEL = { e: 'i', i: 'e', o: 'u', u: 'o' };
+
+/**
+ * Cuántos errores de dedo hay entre lo escrito y una palabra del menú (NOT_TYPO si no parece una falta).
+ * Cuenta 1 por: letra que falta, letra de más (repetida o de la tecla vecina), dos letras volteadas,
+ * tecla vecina, vocal parecida (e/i, o/u) y la a/o del final ("enchiladas"). Cambiar una letra por otra
+ * cualquiera NO es una falta: "pasas" no es "papas" ni "guapa" es "guaca".
+ */
+function typoCost(typed, target, max, keyboard = true) {
+  const near = keyboard ? nearKeys : () => false; // sobre el sonido no hay teclas vecinas
+  const n = typed.length;
+  const m = target.length;
+  if (Math.abs(n - m) > max) return NOT_TYPO;
   let prev2 = null;
-  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
-  for (let i = 1; i <= a.length; i++) {
-    const cur = [i];
-    let rowMin = i;
-    for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      let v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
-      if (prev2 && i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, prev2[j - 2] + 1);
-      cur[j] = v;
-      if (v < rowMin) rowMin = v;
+  let prev = Array.from({ length: m + 1 }, (_, j) => j); // faltan las primeras j letras
+  for (let i = 1; i <= n; i++) {
+    const a = typed[i - 1];
+    const before = typed[i - 2];
+    const after = typed[i];
+    const extra = (a === before || a === after || near(a, before) || near(a, after)) ? 1 : NOT_TYPO;
+    const cur = [Math.min(NOT_TYPO, prev[0] + extra)];
+    let rowMin = cur[0];
+    for (let j = 1; j <= m; j++) {
+      const b = target[j - 1];
+      let sub = 0;
+      if (a !== b) {
+        const lastVowel = i === n && j === m && ((a === 'a' && b === 'o') || (a === 'o' && b === 'a'));
+        sub = (SIMILAR_VOWEL[a] === b || near(a, b) || lastVowel) ? 1 : NOT_TYPO;
+      }
+      let v = Math.min(prev[j - 1] + sub, prev[j] + extra, cur[j - 1] + 1);
+      if (prev2 && i > 1 && j > 1 && a === target[j - 2] && before === b && a !== b) v = Math.min(v, prev2[j - 2] + 1);
+      cur[j] = Math.min(v, NOT_TYPO);
+      if (cur[j] < rowMin) rowMin = cur[j];
     }
-    if (rowMin > max) return max + 1;
+    if (rowMin > max) return NOT_TYPO;
     prev2 = prev;
     prev = cur;
   }
-  return prev[b.length];
+  return prev[m];
+}
+
+/** "arros" es "aros" con una letra repetida. */
+function isDoubledLetter(typed, target) {
+  if (typed.length !== target.length + 1) return false;
+  for (let i = 1; i < typed.length; i++) {
+    if (typed[i] === typed[i - 1] && typed.slice(0, i) + typed.slice(i + 1) === target) return true;
+  }
+  return false;
 }
 
 /** Palabras que el bot reconoce (alias de productos, tamaños y opciones). */
@@ -117,41 +186,54 @@ function vocabulary(menu) {
   EXTRA_VOCAB.forEach(add);
   const known = words;
   const skip = new Set(['para', 'como', 'pero', 'esta', 'este', 'todo', 'solo', 'cada']);
-  const targets = [...words].filter(w => w.length >= 4 && /^[a-z]+$/.test(w) && !skip.has(w));
+  const targets = [...words].filter(w => w.length >= 4 && /^[a-z]+$/.test(w) && !skip.has(w)).map(w => ({ word: w, key: soundKey(w), soft: soundKey(w, true) }));
   Object.defineProperty(menu, '_vocab', { value: { known, targets }, enumerable: false });
   return menu._vocab;
 }
 
 /**
  * Corrige faltas de ortografía hacia palabras del menú: "amburgesa" → "hamburguesa",
- * "primiun" → "premium", "arros" → "aros". Solo toca palabras de 5+ letras que no conoce,
- * y solo si hay una palabra del menú claramente más cercana.
+ * "primiun" → "premium", "arros" → "aros", "keso" → "queso". Solo toca palabras que no conoce,
+ * que empiezan con el mismo sonido y que se explican como faltas de dedo o de oído (ver typoCost).
  */
 function fixTypos(menu, normalizedText) {
   if (!menu || !normalizedText) return normalizedText || '';
   const { known, targets } = vocabulary(menu);
-  return normalizedText.replace(/[a-z]{5,}/g, (word) => {
+  return normalizedText.replace(/[a-z]{4,}/g, (word) => {
     if (known.has(word) || COMMON_WORDS.has(word)) return word;
     const forms = [[word, '']];
     if (word.endsWith('es') && word.length >= 7) forms.push([word.slice(0, -2), 'es']);
-    if (word.endsWith('s') && word.length >= 6) forms.push([word.slice(0, -1), 's']);
+    if (word.endsWith('s') && word.length >= 5) forms.push([word.slice(0, -1), 's']);
     if (forms.some(([base]) => known.has(base) || COMMON_WORDS.has(base))) return word;
     let best = null;
-    let bestDist = 99;
+    let bestKey = null;
+    let bestCost = NOT_TYPO;
     let tie = false;
     for (const [base, suffix] of forms) {
+      const key = soundKey(base);
+      const soft = soundKey(base, true);
       for (const target of targets) {
-        // Dos errores solo entre palabras largas; con 7 letras, además, misma inicial
-        let max = 1;
-        if (base.length >= 8 && target.length >= 7) max = 2;
-        else if (base.length === 7 && target.length >= 7 && base[0] === target[0]) max = 2;
-        // Hacia palabras de 4 letras ("aros", "gajo", "coca") solo si sobra una letra
-        if (target.length === 4 && base.length !== 5) continue;
-        const d = editDistance(base, target, max);
-        if (d > max) continue;
-        const fixed = target + suffix;
-        if (d < bestDist) { best = fixed; bestDist = d; tie = false; }
-        else if (d === bestDist && fixed !== best && !fixed.startsWith(best) && !best.startsWith(fixed)) tie = true;
+        // El principio de la palabra casi nunca se falla: misma letra o mismo sonido ("amburguesa", "gucamole")
+        if (key[0] !== target.key[0] && base[0] !== target.word[0]) continue;
+        let cost = 0;
+        if (key !== target.key && soft !== target.soft) {
+          // Con 4 letras solo vale lo que suena igual ("keso", "koka")
+          if (base.length < 5) continue;
+          if (target.word.length === 4) {
+            // Hacia palabras de 4 letras ("aros", "gajo", "coca") solo una letra repetida: "arros", "gajjo"
+            if (!isDoubledLetter(base, target.word)) continue;
+            cost = 1;
+          } else {
+            // Dos errores solo entre palabras muy largas ("hamburguesa", "transferencia")
+            const max = base.length >= 9 && target.word.length >= 9 ? 2 : 1;
+            cost = Math.min(typoCost(base, target.word, max), typoCost(key, target.key, max, false), typoCost(soft, target.soft, max, false));
+            if (cost > max) continue;
+          }
+        }
+        const fixed = target.word + suffix;
+        if (cost < bestCost) { best = fixed; bestKey = target.key; bestCost = cost; tie = false; }
+        // Dos palabras distintas igual de cerca: no se adivina (dos formas de escribir lo mismo sí valen)
+        else if (cost === bestCost && fixed !== best && target.key !== bestKey && !fixed.startsWith(best) && !best.startsWith(fixed)) tie = true;
       }
     }
     return best && !tie ? best : word;
