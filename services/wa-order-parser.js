@@ -275,7 +275,11 @@ function parseOrderText(menu, rawText, context = {}) {
       line.size = resolveSize(product, zone);
       if (!line.size) {
         if (product.preguntarTamano) line.missing.push('size');
-        else line.size = product.tamanos[0].nombre;
+        else {
+          // Sin tamaño dicho: el primero que se pueda pedir (los ocultos en la web no cuentan)
+          line.size = (product.tamanos.find(t => !t._ocultoWeb) || product.tamanos[0]).nombre;
+          line.sizeDefault = true;
+        }
       }
     }
     for (const opt of line._opts) {
@@ -355,12 +359,42 @@ function applyLiveMenu(menu, live) {
         if (!p.descripcion && pi.description) p.descripcion = pi.description;
       }
     }
+    if (p.ignorarOcultoWeb) continue;
+    // Combinaciones (papas: "Gajo M", "Francesas XL"): cuáles están ocultas en la web.
+    // Un tamaño queda oculto si todas sus combinaciones lo están.
+    if (p.productIdPor) {
+      p._ocultoPor = {};
+      for (const [k, id] of Object.entries(p.productIdPor)) {
+        const pi = live.get(Number(id));
+        p._ocultoPor[k] = !!(pi && pi.hidden);
+      }
+      for (const t of p.tamanos || []) {
+        const combos = Object.keys(p.productIdPor).filter(k => k.endsWith(' ' + t.nombre));
+        if (combos.length) t._ocultoWeb = combos.every(k => p._ocultoPor[k]);
+      }
+    }
+    // Producto que se vende por tamaños: si están ocultos todos los que existen en la web, no se
+    // ofrece (los tamaños que solo tiene el bot, como Boneles 500 g y 1 kg, siguen al de la web).
+    if (p.tamanos && p.tamanos.length) {
+      const enWeb = p.tamanos.filter(t => t.productId != null
+        || Object.keys(p.productIdPor || {}).some(k => k.endsWith(' ' + t.nombre)));
+      if (enWeb.length && enWeb.every(t => t._ocultoWeb)) {
+        p._ocultoWeb = true;
+        for (const t of p.tamanos) t._ocultoWeb = true;
+      }
+    }
   }
   return menu;
+}
+
+/** ¿Se puede pedir ese tamaño? Los tamaños ocultos en la web no se ofrecen. */
+function sizeAvailable(product, sizeName) {
+  const t = ((product && product.tamanos) || []).find(x => x.nombre === sizeName);
+  return !t || !t._ocultoWeb;
 }
 
 function isAvailable(product) {
   return !!product && product.activo !== false && !product._ocultoWeb;
 }
 
-module.exports = { applyLiveMenu, fixTypos, isAvailable, loadMenu, normalize, parseOrderText, priceLine, resolveOption, resolveSize, aliasRegex, testAny };
+module.exports = { applyLiveMenu, fixTypos, isAvailable, sizeAvailable, loadMenu, normalize, parseOrderText, priceLine, resolveOption, resolveSize, aliasRegex, testAny };
