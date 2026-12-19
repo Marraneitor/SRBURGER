@@ -1746,34 +1746,19 @@ class OrderBot {
       return true;
     }
 
-    // Fuera de horario: avisa el horario y manda el menú, pero NO levanta pedidos.
-    // Los pedidos que ya estaban en curso siguen su flujo.
-    const enCurso = ['awaiting_shipping', 'confirm_order', 'ask_payment', 'ask_cash', 'await_receipt', 'done'].includes(st.state);
-    if (!enCurso && this._config.respetarHorario !== false && !isOpenNow()) {
-      const abre = nextOpeningText();
-      try {
-        if (!st.closedNoticeAt || now - st.closedNoticeAt > CLOSED_MENU_MS) {
-          if (!['idle', 'ask_name'].includes(st.state)) this._reset(st); // un carrito a medias no se queda abierto
-          st.closedNoticeAt = now;
-          st.closedReminderAt = now;
-          this.wa._scheduleChatsSave();
-          await this._say(chat, `¡Hola! 😊 Por ahora estamos cerrados${abre ? ` y abrimos ${abre}` : ''}.\nNuestro horario: ${SCHEDULE_TEXT}.\n\nLe comparto el menú para que lo vaya viendo 🍔`);
-          await this._sendMenu(chat);
-          await this._say(chat, `Para pedir, escríbanos ${abre || 'en nuestro horario'} y con gusto tomamos su pedido 🙌`);
-        } else if (!st.closedReminderAt || now - st.closedReminderAt > CLOSED_REMINDER_MS) {
-          st.closedReminderAt = now;
-          this.wa._scheduleChatsSave();
-          await this._say(chat, `Por ahora estamos cerrados y no podemos tomar pedidos 🙏 Abrimos ${abre || 'en nuestro horario'}. Arriba le dejé el menú.`);
-        }
-      } catch (e) { console.error('[WA bot] Aviso de cerrado:', e.message); }
-      return true;
-    }
-
-    // Caducar conversaciones viejas
+    // Caducar conversaciones viejas (antes de ver el horario: un pedido de otro día ya no está "en curso")
     const age = now - (st.updatedAt || 0);
     if (['ask_name', 'ordering', 'ask_option', 'more', 'ask_address'].includes(st.state) && age > CART_EXPIRE_MS) this._reset(st);
     if (['awaiting_shipping', 'confirm_order', 'ask_payment', 'ask_cash', 'await_receipt'].includes(st.state) && age > WAITING_EXPIRE_MS) this._reset(st);
     if (st.state === 'done' && age > DONE_QUIET_MS) this._reset(st);
+
+    // Fuera de horario: avisa el horario y manda el menú, pero NO levanta pedidos.
+    // Los pedidos que ya estaban en curso siguen su flujo.
+    const enCurso = ['awaiting_shipping', 'confirm_order', 'ask_payment', 'ask_cash', 'await_receipt', 'done'].includes(st.state);
+    if (!enCurso && this._closedNow()) {
+      await this._sayClosed(chat, st, now);
+      return true;
+    }
 
     // Fotos y documentos: solo interesa el comprobante de la transferencia; lo demás lo ve una persona
     const mo = m?.message || {};
@@ -1928,6 +1913,12 @@ class OrderBot {
    */
   async _onDone(chat, st, text, t) {
     const intent = this._afterOrderIntent(st, text, t);
+    // Fuera de horario no se empieza otro pedido (el que ya hizo sigue su curso): a quien quiere pedir
+    // se le avisa cuándo se abre, y al que solo saluda no se le invita a pedir.
+    if ((intent === 'new' || intent === 'greet') && this._closedNow()) {
+      if (intent === 'new') await this._sayClosed(chat, st, Date.now(), true);
+      return true;
+    }
     if (intent === 'new') {
       this._reset(st);
       await this._start(chat, st, text);
@@ -1948,6 +1939,32 @@ class OrderBot {
   }
 
   _touch(st) { st.updatedAt = Date.now(); this.wa._scheduleChatsSave(); return true; }
+
+  /** ¿Está cerrado ahora? Con `respetarHorario: false` en la config el bot atiende a cualquier hora. */
+  _closedNow() { return this._config.respetarHorario !== false && !isOpenNow(); }
+
+  /**
+   * Fuera de horario: aviso con el horario y el menú (máximo cada 30 min por chat) y, entre medio,
+   * un recordatorio corto (máximo cada 2 min). `keepState`: no olvida la conversación (pedido ya terminado).
+   */
+  async _sayClosed(chat, st, now, keepState = false) {
+    const abre = nextOpeningText();
+    try {
+      if (!st.closedNoticeAt || now - st.closedNoticeAt > CLOSED_MENU_MS) {
+        if (!keepState && !['idle', 'ask_name'].includes(st.state)) this._reset(st); // un carrito a medias no se queda abierto
+        st.closedNoticeAt = now;
+        st.closedReminderAt = now;
+        this.wa._scheduleChatsSave();
+        await this._say(chat, `¡Hola! 😊 Por ahora estamos cerrados${abre ? ` y abrimos ${abre}` : ''}.\nNuestro horario: ${SCHEDULE_TEXT}.\n\nLe comparto el menú para que lo vaya viendo 🍔`);
+        await this._sendMenu(chat);
+        await this._say(chat, `Para pedir, escríbanos ${abre || 'en nuestro horario'} y con gusto tomamos su pedido 🙌`);
+      } else if (!st.closedReminderAt || now - st.closedReminderAt > CLOSED_REMINDER_MS) {
+        st.closedReminderAt = now;
+        this.wa._scheduleChatsSave();
+        await this._say(chat, `Por ahora estamos cerrados y no podemos tomar pedidos 🙏 Abrimos ${abre || 'en nuestro horario'}. Arriba le dejé el menú.`);
+      }
+    } catch (e) { console.error('[WA bot] Aviso de cerrado:', e.message); }
+  }
 
   _reset(st) {
     const keep = { name: st.name, registered: st.registered, address: st.address };
