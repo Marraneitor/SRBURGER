@@ -146,6 +146,25 @@ const COMBO_WORD_RE = /\b(?:combos?|paquetes?)\b/;
 // Tras "¿se lo cambio?"
 const CHANGE_YES_RE = /^(?:si+|sip|simon|claro|va|ok|okey|oki|dale|sale|adelante|por favor|porfa|cambi[ae]l[oa]s?|cambi[ae]mel[oa]s?|hazlo|hagalo|asi|esta bien|de acuerdo)\b/;
 
+// ── Pedido ya terminado: el bot se calla, salvo que el cliente quiera pedir otra vez ──
+// Habla del pedido que ya hizo ("faltó la coca", "¿ya viene?", "llegó frío"): lo atiende una persona
+const PAST_ORDER_RE = /\b(?:falt[oa]\w*|lleg[oau]\w*|trajo|trajeron|traia\w*|venia\w*|vino|vinieron|mandaron|dieron|entreg(?:o|aron)|cobr(?:o|aron)|pedi|pedimos|ordene|ordenamos|encargue|estab\w+|estuv\w+|eran?|fue|fueron|salio|salieron|sabian?|supo|equivoc\w+|incomplet\w+|fri[ao]s?|crud[ao]s?|quemad[ao]s?|mal[ao]?|tard\w+|demor\w+|reembols\w+|devol\w+|devuelv\w+|quej\w+|reclam\w+|repartidor\w*|saber|pregunt\w+|dudas?|ya\s+(?:viene|vienen|salio|merito|mero|casi|va|van|esta|estan|llego|no)|donde\s+(?:viene|va|esta|andan?)|cuanto\s+(?:falta|tarda|tardan|tiempo|mas))\b/;
+// Quiere agregar o cambiar algo del pedido que ya hizo: lo confirma una persona
+const ORDER_CHANGE_RE = /\b(?:agreg\w+|anad\w+|aument\w+|olvid\w+|cambi\w+|quit\w+|cancel\w+|sustitu\w+|ree?mplaz\w+|(?:a|de|en|con|sobre)\s+(?:mi|el|ese|la)\s+(?:pedido|orden)|(?:al|del)\s+(?:pedido|orden))\b/;
+// "ah, y una coca", "también unas papas": algo más para el pedido que acaba de hacer
+const ADD_MORE_RE = /^(?:ah+,?\s+)?y\s|\b(?:tambien|ademas)\b/;
+// Dice claramente que quiere pedir (otra vez)
+const NEW_ORDER_RE = /\b(?:(?:otro|nuevo|segundo)\s+pedido|(?:otra|nueva)\s+orden|(?:hacer\w*|levantar\w*|tomar\w*|tom[ae]s?|tomen|realizar)\s+(?:un|otro|mi|el|una|otra|la)\s+(?:pedido|orden)|(?:pedir|ordenar|encargar)\s+(?:otra\s+vez|de\s+nuevo|nuevamente|algo|otra\s+cosa|mas|otr[oa]s?)|(?:quiero|quisiera|necesito|ocupo|deseo|gustaria|puedo|podria|podemos|voy\s+a|vamos\s+a|vengo\s+a|para|volver\s+a)\s+(?:pedir|ordenar|encargar)(?!\s+(?:que|una?\s+(?:disculpa|reembolso|factura|favor)|disculpas?|perdon|reembolso|factura|de\s+favor)))\b/;
+// Pide el menú o pregunta si hay servicio: también quiere pedir
+const MENU_ASK_RE = /\b(?:menu|carta|(?:hay|tienen|tendran|siguen\s+con)\s+servicio|(?:siguen?|estan?)\s+abiert[oa]s?|todavia\s+(?:atienden|hay\s+servicio))\b/;
+// Pide algo: "quiero…", "me da…", "mándame…" (en cualquier parte del mensaje: "hola, quiero 2 premium")
+const ORDER_VERB_ANY_RE = /\b(?:quiero|quisiera|ocupo|necesito|deseo|me\s+(?:das?|regalas?|mandas?|pones?|traes?|envias?|vendes?)|(?:puedes?|podrias?)\s+(?:dar|mandar|traer|enviar|poner|vender|regalar)\w*|dame|deme|mandame|mandeme|regalame|regaleme|ponme|pongame|traeme|traigame|enviame|envieme|pideme|ordeno|serian?|van\s+a\s+ser|(?:voy|vamos)\s+a\s+querer|antoj\w+)\b/;
+// "2 premium y una coca": el mensaje empieza con lo que pide ("la coca?" habla del pedido anterior)
+const BARE_ORDER_LEAD_RE = /^(?:\s|,|\b(?:hola+|ola|holi|buenas?|buenos?|buen|dias?|tardes?|noches?|oye|oiga|disculpe?|amig[oa]|joven|porfa|por\s+favor|una?|un[oa]s|uno|otr[oa]s?|\d{1,2}|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|orden(?:es)?(?:\s+de)?|par(?:\s+de)?)\b)*$/;
+const GREETING_ONLY_RE = /^(?:\s|,|\b(?:hola+|ola|holi|buenas?|buenos?|buen|dias?|tardes?|noches?|que\s+tal|hey|oye|oiga|disculpe?|amig[oa]|joven)\b)+$/;
+// Tras "si gusta hacer otro pedido…": un sí claro ("ok" o "va" pueden ser solo un enterado)
+const REORDER_YES_RE = /^(?:si+|sip|simon|claro)\b/;
+
 const fmt = n => `$${Number(n || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 })}`;
 
 function phone10FromJid(jid) {
@@ -1759,7 +1778,7 @@ class OrderBot {
             await this._say(chat, 'Ya tenemos su pedido 🙌 En un momento le mando el total.');
           }
           return true; // no actualizar updatedAt para que caduque bien
-        case 'done':
+        case 'done': return await this._onDone(chat, st, text, t);
         default:
           return true;
       }
@@ -1767,6 +1786,56 @@ class OrderBot {
       console.error('[WA bot] Error:', e.message);
     }
     this._touch(st);
+    return true;
+  }
+
+  /**
+   * Pedido ya terminado. Qué quiere el cliente con este mensaje:
+   * 'new' pedir otra vez · 'change' agregar o cambiar algo del que ya hizo · 'greet' solo saluda · null (lo ve una persona).
+   */
+  _afterOrderIntent(st, text, t) {
+    const change = ORDER_CHANGE_RE.test(t);
+    if (!change && NEW_ORDER_RE.test(t)) return 'new'; // lo dice con todas sus letras
+    if (PAST_ORDER_RE.test(t)) return null;
+    if (change) return 'change';
+    if (MENU_ASK_RE.test(t)) return 'new';
+    const lines = parser.parseOrderText(this.menu, text);
+    const generic = !lines.length && GENERIC_BURGER_RE.test(t);
+    const invited = !!st.reorderAskedAt;
+    if (!lines.length && !generic) {
+      if (invited && REORDER_YES_RE.test(t)) return 'new';
+      return GREETING_ONLY_RE.test(t) ? 'greet' : null;
+    }
+    if (ADD_MORE_RE.test(t)) return 'change';
+    if (invited || ORDER_VERB_ANY_RE.test(t)) return 'new';
+    const first = generic ? t.search(GENERIC_BURGER_RE) : Math.min(...lines.map(l => l.pos));
+    return BARE_ORDER_LEAD_RE.test(t.slice(0, first)) ? 'new' : null;
+  }
+
+  /**
+   * Pedido ya terminado: lo que escriba el cliente lo ve una persona y el bot no se mete, salvo que
+   * quiera pedir otra vez (empieza un pedido nuevo), salude (se le invita una vez) o quiera
+   * agregar o cambiar algo del pedido que ya hizo (se avisa al negocio una vez).
+   * No toca updatedAt: el pedido terminado caduca a su hora.
+   */
+  async _onDone(chat, st, text, t) {
+    const intent = this._afterOrderIntent(st, text, t);
+    if (intent === 'new') {
+      this._reset(st);
+      await this._start(chat, st, text);
+      return this._touch(st);
+    }
+    if (intent === 'change' && !st.doneChangeAt) {
+      st.doneChangeAt = Date.now();
+      this.wa.emit('order-bot-error', { jid: chat.jid });
+      await this._savePayment(st, { waNeedsHuman: `El cliente escribió sobre su pedido: "${String(text || '').replace(/<[^>]*>/g, '').slice(0, 120)}". Escríbale por WhatsApp.` });
+      await this._say(chat, 'Con gusto 🙌 En un momento le atiende una persona para ayudarle con su pedido.');
+      this.wa._scheduleChatsSave();
+    } else if (intent === 'greet' && !st.reorderAskedAt) {
+      st.reorderAskedAt = Date.now();
+      await this._say(chat, '¡Hola de nuevo! 😊 Si gusta hacer *otro pedido*, dígame qué se le antoja 🍔');
+      this.wa._scheduleChatsSave();
+    }
     return true;
   }
 
