@@ -18,6 +18,33 @@ const NUMBER_WORDS = {
 const UNIT_AFTER = /^\s*(g|gr|grs|gramos?|kg|kilos?|l|lt|lts|litros?|ml|pz|pzas?|piezas?)\b/;
 // Combo o boneless pedido sin sus papas (vienen incluidas; el precio no cambia)
 const SIN_PAPAS = 'Sin papas';
+// Papas mitad gajo y mitad francesas: en combos y en órdenes M o XL (opciones.papas.mitadEn)
+const MITAD = 'Mitad y mitad';
+const PAPAS_TYPE_WORD = '(?:gajos?|gajitos?|frances(?:a|as)?|fritas)';
+// "mitad y mitad", "mita y mita", "mitad/mitad" · "mitad gajo…", "mitad de francesas" · "mitad de cada una" · "papas mixtas"
+const MITAD_RE = new RegExp('\\bmitad?(?:\\s+y\\s+|\\s*/\\s*|\\s+)mitad?\\b'
+  + `|\\bmitad?\\s+(?:de\\s+)?(?:las\\s+|papas\\s+)?${PAPAS_TYPE_WORD}\\b`
+  + '|\\bmitad?\\s+de\\s+cada\\b'
+  + '|\\bpap(?:as|itas)\\s+(?:mixtas|combinadas|revueltas|surtidas)\\b');
+// Al contestar "¿gajo, francesas o mitad y mitad?" basta con "mitad" o "mixtas"…
+const MITAD_ANSWER_RE = /\bmitad?\b|\b(?:mixt|combinad|revuelt|surtid)[ao]s?\b/;
+// …y, si es una sola orden, "de las dos" o "ambas" ("una de cada una" con dos órdenes es otra cosa)
+const MITAD_BOTH_RE = /\b(?:(?:de\s+)?l[ao]s\s+(?:dos|2)|amb[ao]s|de\s+cada\s+un[ao])\b/;
+// Lo que NO es el tipo de papas: "partida a la mitad", "pago mitad y mitad"
+const MITAD_NOISE_RE = /\b(?:a|por|en)\s+la\s+mitad\b|\b(?:pag\w+|efectivo|transfer\w*|tarjeta|deposit\w*)\b.*$/g;
+
+/**
+ * ¿El texto pide las papas mitad gajo y mitad francesas?
+ * `answer`: 1 = contesta la pregunta del tipo de papas, 2 = lo mismo y es una sola orden.
+ */
+function saysMitad(zone, answer = 0) {
+  const z = String(zone || '').replace(MITAD_NOISE_RE, ' ');
+  if (MITAD_RE.test(z)) return true;
+  // "gajo la mitad y la otra francesas"
+  if (/\bmitad?\b/.test(z) && /\bgaj(?:o|os|ito|itos)\b/.test(z) && /\bfrances(?:a|as)?\b|\bfritas\b/.test(z)) return true;
+  if (answer >= 1 && MITAD_ANSWER_RE.test(z)) return true;
+  return answer >= 2 && MITAD_BOTH_RE.test(z);
+}
 // "en vez de", "cambia…", "quita…": se habla de cambiar una cosa por otra
 const SWAP_HINT_RE = /\b(?:en\s+(?:vez|lugar)\s+del?|cambi\w+|quit\w+|sustitu\w+|ree?mplaz\w+|intercambi\w+)\b/;
 // "papas gajo M en vez de…": lo que sigue al producto dice que reemplaza a otro
@@ -67,7 +94,7 @@ function loadMenu() {
 
 // ── Faltas de ortografía ────────────────────────────────────────────────
 // Palabras que el bot también entiende fuera del menú (pago, preguntas frecuentes)
-const EXTRA_VOCAB = ['hamburguesa', 'efectivo', 'tarjeta', 'transferencia', 'ubicacion', 'horario', 'asesor', 'domicilio', 'mediana', 'grande'];
+const EXTRA_VOCAB = ['hamburguesa', 'efectivo', 'tarjeta', 'transferencia', 'ubicacion', 'horario', 'asesor', 'domicilio', 'mediana', 'grande', 'mitad'];
 // Palabras comunes que se parecen a algo del menú y NO deben corregirse
 // ("me PASAS el menú" no son papas, "CUATRO premium" no es un cuarto, "soy CLIENTE" no es caliente)
 const COMMON_WORDS = new Set([
@@ -276,6 +303,18 @@ function findMatches(menu, text) {
       }
     }
   }
+  // "mitad y mitad" a secas también habla de las papas (como "gajo" o "francesas"), salvo que se hable del pago
+  const papas = menu.opciones && menu.opciones.papas && (menu.opciones.papas.mitadEn || []).length
+    ? menu.productos.find(p => p.key === 'papas') : null;
+  if (papas) {
+    const re = /(^|[^a-z0-9])(mitad? y mitad?)(?=$|[^a-z0-9])/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const start = m.index + m[1].length;
+      if (!saysMitad(text.slice(0, start + m[2].length))) continue;
+      all.push({ product: papas, start, end: start + m[2].length, len: m[2].length });
+    }
+  }
   all.sort((x, y) => (y.len - x.len) || (x.start - y.start));
   const taken = [];
   for (const m of all) {
@@ -303,6 +342,8 @@ function quantityBefore(text) {
 function resolveOption(menu, optKey, zone) {
   const op = menu.opciones[optKey];
   if (!op) return null;
+  // "mitad gajo y mitad francesas" nombra los dos tipos: se revisa antes que cada uno
+  if (optKey === 'papas' && (op.mitadEn || []).length && saysMitad(zone)) return MITAD;
   for (const v of op._valores) {
     if (testAny(v.res, zone)) return v.valor;
   }
@@ -350,7 +391,9 @@ function parseOrderText(menu, rawText, context = {}) {
     const word = text.slice(m.start, m.end);
     // Entre papas y papas solo se junta el tipo dicho después ("papas xl gajo"); "papas m, papas xl" son dos
     // (y sin palabras de cambio en medio: "papas a francesas", "papas que sean francesas" sí son un cambio)
-    const joins = prev && (prev.key !== 'papas'
+    // "mitad y mitad las papas xl", "francesas las papas": el tipo dicho antes y la palabra "papas" son la misma orden
+    const sameOrder = !!prev && prev._typeOnly && /\bpap/.test(word) && !/,|;|\+|\by\b|\bmas\b|\btambien\b/.test(before);
+    const joins = prev && (prev.key !== 'papas' || sameOrder
       || (!/\bpap/.test(word) && !/\b(?:a|al|por|que|sean?|fueran?|mejor|sino|pero|no|ya|cambi\w*|en\s+(?:vez|lugar))\b/.test(before)));
     if (prev && explicitQty == null && isPapasWord && prev._opts.includes('papas') && !prev.options.papas
       && joins && !isSwap) {
@@ -370,6 +413,7 @@ function parseOrderText(menu, rawText, context = {}) {
       }
       if (own) {
         prev._zoneEnd = zoneEnd;
+        if (sameOrder) prev._typeOnly = false;
         // "combo amigos sin papas": las papas vienen incluidas y el cliente no las quiere
         if (sinPapas) prev._fixed = { papas: SIN_PAPAS };
         else if (said) prev.papasSize = said; // "combo amigos con papas XL": el tamaño que pide para las papas del combo
@@ -406,6 +450,7 @@ function parseOrderText(menu, rawText, context = {}) {
       missing: [],
       _tipo: product.tipo,
       _opts: product.opciones || [],
+      _typeOnly: product.key === 'papas' && !/\bpap/.test(word), // "gajo", "mitad y mitad": solo dijo el tipo
       _zoneStart: zoneStart,
       _zoneEnd: matches[i + 1] ? matches[i + 1].start : text.length,
     });
@@ -434,7 +479,7 @@ function parseOrderText(menu, rawText, context = {}) {
       if (val) line.options[opt] = val;
       else line.missing.push(opt);
     }
-    delete line._tipo; delete line._opts; delete line._zoneStart; delete line._zoneEnd; delete line._fixed;
+    delete line._tipo; delete line._opts; delete line._zoneStart; delete line._zoneEnd; delete line._fixed; delete line._typeOnly;
   }
 
   return lines;
@@ -504,15 +549,19 @@ function priceLine(menu, line) {
   // Papas: "Papas Gajo M" / "Papas complemento Gajo"
   if (p.key === 'papas' || p.key === 'papas_burger') {
     const tipo = line.options.papas || '';
-    name = `${p.key === 'papas' ? 'Papas' : p.nombre} ${tipo} ${line.size || ''}`.replace(/\s+/g, ' ').trim();
+    const base = p.key === 'papas' ? 'Papas' : p.nombre;
+    // "Papas M mitad y mitad": mitad gajo y mitad francesas
+    name = (tipo === MITAD ? `${base} ${line.size || ''} mitad y mitad` : `${base} ${tipo} ${line.size || ''}`).replace(/\s+/g, ' ').trim();
     const pid = p.productIdPor && p.productIdPor[`${tipo} ${line.size || ''}`.trim()];
     if (pid != null) productId = pid;
   } else if (line.size) {
     name = `${p.nombre} ${line.size}`;
   }
-  const extras = Object.entries(line.options)
+  // Lo que eligió el cliente (salsa, tipo de papas). En las órdenes de papas el tipo ya va en el nombre
+  const opciones = Object.entries(line.options)
     .filter(([k]) => !((p.key === 'papas' || p.key === 'papas_burger') && k === 'papas'))
-    .map(([k, v]) => `${(menu.opciones[k] && menu.opciones[k].etiqueta) || k}: ${v}`);
+    .map(([k, v]) => ({ key: k, etiqueta: (menu.opciones[k] && menu.opciones[k].etiqueta) || k, valor: v }));
+  const extras = opciones.map(o => `${o.etiqueta}: ${o.valor}`);
   // Combo con cambios ("papas M en vez de aros"): se suma la diferencia y se describe cómo queda
   let detalle = p.detalle || '';
   let cambios = [];
@@ -537,6 +586,7 @@ function priceLine(menu, line) {
     cambiosPrecio,         // lo mismo con la diferencia que se cobra: "papas M en vez de aros +$15"
     nota: line.nota || '', // indicación del cliente para la cocina ("sin cebolla")
     extras,
+    opciones,
     quantity: line.qty,
     unitPrice: unit,
     price: unit * line.qty,
@@ -613,5 +663,5 @@ function isAvailable(product) {
 
 module.exports = {
   applyLiveMenu, fixTypos, isAvailable, sizeAvailable, loadMenu, normalize, parseOrderText, priceLine, resolveOption, resolveSize,
-  aliasRegex, testAny, listPrice, partName, comboParts, changeText, SIN_PAPAS,
+  aliasRegex, testAny, listPrice, partName, comboParts, changeText, SIN_PAPAS, MITAD, saysMitad,
 };

@@ -707,6 +707,11 @@
     "papas": {
       "etiqueta": "Papas",
       "pregunta": "¿Las papas *gajo* o *francesas*?",
+      "_mitadEn": "Dónde se pueden pedir mitad gajo y mitad francesas (tipo o key del producto). Vacío: no se ofrece.",
+      "mitadEn": [
+        "combo",
+        "papas"
+      ],
       "valores": {
         "Gajo": [
           "gajo",

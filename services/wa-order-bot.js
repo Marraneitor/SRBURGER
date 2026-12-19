@@ -96,6 +96,8 @@ function nextOpeningText(date = new Date()) {
   return '';
 }
 
+// Papas mitad gajo y mitad francesas: dónde sí se puede (ver opciones.papas.mitadEn)
+const MITAD_SOLO = 'Las papas mitad y mitad van en las órdenes *M* o *XL* y en los combos 🍟';
 const GENERIC_BURGER_RE = /\b(hamburguesas?|hamburgesas?|amburguesas?|burgers?|burguers?)\b/;
 const QTY_WORDS = { un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6 };
 const HAS_QTY_RE = /\b(\d{1,2}|una?|uno|dos|tres|cuatro|cinco|seis)\b/;
@@ -337,14 +339,35 @@ class OrderBot {
       return !(sizes.length && sizes.every(sz => hidden[`${v} ${sz}`]));
     });
   }
-  _tiposTexto(tipos) { return tipos.map(v => `*${v.toLowerCase()}*`).join(' o '); }
+  _tiposTexto(tipos) {
+    const list = tipos.map(v => `*${v.toLowerCase()}*`);
+    return list.length > 2 ? `${list.slice(0, -1).join(', ')} o ${list[list.length - 1]}` : list.join(' o ');
+  }
+
+  /** ¿Ese producto puede llevar las papas mitad gajo y mitad francesas? (opciones.papas.mitadEn: combos y órdenes M o XL) */
+  _mitadEn(p) {
+    const en = (this.menu.opciones && this.menu.opciones.papas && this.menu.opciones.papas.mitadEn) || [];
+    return !!p && (en.includes(p.key) || en.includes(p.tipo));
+  }
+
+  /**
+   * Tipos de papas que puede llevar un renglón: los que hay y, donde se puede, también
+   * "Mitad y mitad" (hacen falta los dos tipos; en la orden suelta, los dos en ese tamaño).
+   */
+  _papasFor(line) {
+    const p = this._product(line.key);
+    const tipos = this._papasTypes(p && p.key === 'papas' ? line.size : null);
+    return tipos.length > 1 && this._mitadEn(p) ? [...tipos, parser.MITAD] : tipos;
+  }
 
   /** Tamaños que se pueden pedir de un renglón (sin los ocultos en la web). */
   _sizesFor(line) {
     const p = this._product(line.key);
     let sizes = ((p && p.tamanos) || []).filter(t => !t._ocultoWeb);
     const tipo = line.options && line.options.papas;
-    if (p && p.key === 'papas' && tipo && p._ocultoPor) sizes = sizes.filter(t => !p._ocultoPor[`${tipo} ${t.nombre}`]);
+    if (p && p.key === 'papas' && tipo && p._ocultoPor) {
+      sizes = sizes.filter(t => (tipo === parser.MITAD ? this._papasTypes(t.nombre).length > 1 : !p._ocultoPor[`${tipo} ${t.nombre}`]));
+    }
     return sizes;
   }
 
@@ -361,6 +384,12 @@ class OrderBot {
     if (!tipos.length) return `${base}\nPor ahora no tenemos papas 😔`;
     const sueltas = this._sueltasTexto(' y ');
     return `${base}\nSe les agregan papas ${this._tiposTexto(tipos)} con queso cheddar líquido por *+${fmt(this._price('papas_burger'))}* la porción.${sueltas ? `\nTambién hay órdenes de papas: ${sueltas}.` : ''}`;
+  }
+
+  /** Regla de las papas mitad y mitad (para la IA). Vacía si no se ofrece o falta un tipo. */
+  _mitadRule() {
+    if (this._papasTypes().length < 2 || !(this._mitadEn(this._product('papas')) || this._mitadEn({ tipo: 'combo' }))) return '';
+    return 'Las órdenes de papas M o XL y las papas de los combos pueden ir mitad gajo y mitad francesas ("mitad y mitad"), al mismo precio. El complemento de hamburguesa u hot dog y las papas de los boneless van de un solo tipo.';
   }
 
   /** Las papas de $25 solo van con hamburguesa u hotdog, y no más de una porción por cada una. */
@@ -399,7 +428,13 @@ class OrderBot {
           // Combo o boneless: se anota, pero sin preguntar el tipo de papas
           l.missing = l.missing.filter(x => x !== 'papas');
           delete l.options.papas;
-        } else if (l.options.papas && l.options.papas !== parser.SIN_PAPAS && !tipos.includes(l.options.papas)) {
+        } else if (l.options.papas === parser.MITAD && !this._mitadEn(p)) {
+          // Complemento de $25 y papas de los boneless: van de un solo tipo
+          notes.push(MITAD_SOLO);
+          delete l.options.papas;
+          l.wantedPapas = parser.MITAD; // si luego pide una orden M o XL, se le ponen así
+          if (!l.missing.includes('papas')) l.missing.push('papas');
+        } else if (l.options.papas && l.options.papas !== parser.SIN_PAPAS && !this._papasFor({ key: l.key }).includes(l.options.papas)) {
           const pedidas = `papas ${l.options.papas.toLowerCase()}`;
           if (esPapas) { off.push(`${pedidas} (sí hay ${this._tiposTexto(tipos)})`); continue; }
           notes.push(`Por ahora no tenemos ${pedidas} 😔`);
@@ -410,7 +445,7 @@ class OrderBot {
       if (l.size) {
         const sizes = this._sizesFor(l);
         if (!sizes.some(t => t.nombre === l.size)) {
-          const nombre = p.key === 'papas' ? `Papas ${l.options.papas || ''} ${l.size}`.replace(/\s+/g, ' ') : `${p.nombre} ${l.size}`;
+          const nombre = p.key === 'papas' ? this._lineName(l) : `${p.nombre} ${l.size}`;
           off.push(sizes.length ? `${nombre} (sí hay ${sizes.map(t => `*${t.nombre}*`).join(' o ')})` : nombre);
           continue;
         }
@@ -875,7 +910,9 @@ class OrderBot {
       const tipos = this._papasTypes();
       if (!tipos.length) return { off: 'Por ahora no tenemos papas 😔' };
       tipo = (l.options && l.options.papas) || null;
-      if (tipo && !tipos.includes(tipo)) { notice = this._noHayPapas(tipo, null); tipo = null; }
+      // Son las papas de un combo: también pueden ir mitad y mitad
+      const validos = tipos.length > 1 && this._mitadEn({ tipo: 'combo' }) ? [...tipos, parser.MITAD] : tipos;
+      if (tipo && !validos.includes(tipo)) { notice = this._noHayPapas(tipo, null); tipo = null; }
     }
     return { a: { key, size }, tipo, notice };
   }
@@ -939,7 +976,7 @@ class OrderBot {
       if (!line.cambios.length) delete line.cambios;
       delete line.options.papas;
     }
-    const tipos = this._papasTypes();
+    const tipos = this._papasFor(line);
     if (!papasNow().length || !tipos.length) {
       // Ya no lleva papas (o no hay): no se pregunta el tipo. Se recuerda el que había dicho, por si las regresa
       if (line.options.papas !== parser.SIN_PAPAS) {
@@ -1010,9 +1047,17 @@ class OrderBot {
     if (keys.length) this._decline(st, keys);
   }
 
-  /** "(papas M en vez de aros, sin cebolla)": cambios del combo e indicación del cliente, al repetir el pedido. */
+  /** Lo que eligió en un renglón, en corto: "salsa BBQ dulce", "papas mitad y mitad", "sin papas". */
+  _optionBits(l) {
+    return (l.opciones || []).map((o) => {
+      if (o.key === 'papas') return o.valor === parser.SIN_PAPAS ? 'sin papas' : `papas ${String(o.valor).toLowerCase()}`;
+      return `${String(o.etiqueta).toLowerCase()} ${o.valor}`;
+    });
+  }
+
+  /** "(papas gajo, papas M en vez de aros, sin cebolla)": lo que eligió, los cambios del combo y su indicación, al repetir el pedido. */
   _lineExtras(l) {
-    const bits = [...new Set([...(l.cambios || []), ...String(l.nota || '').split(', ')].filter(Boolean))];
+    const bits = [...new Set([...this._optionBits(l), ...(l.cambios || []), ...String(l.nota || '').split(', ')].filter(Boolean))];
     return bits.length ? ` (${bits.join(', ')})` : '';
   }
 
@@ -1223,8 +1268,17 @@ class OrderBot {
     // Papas: "mejor francesas" con unas papas ya anotadas → se cambia el tipo
     if (add.key === 'papas' && add.options.papas && (!add.size || add.sizeDefault || add.missing.includes('size'))) {
       const papas = cart.filter(c => c.key === 'papas' || c.key === 'papas_burger');
+      const incluidas = cart.filter(c => c.options && c.options.papas && c.options.papas !== parser.SIN_PAPAS && !c.missing.includes('papas'));
+      // "mejor mitad y mitad" en el complemento de $25 o en unos boneless: ahí van de un solo tipo
+      const unico = papas.length === 1 ? papas[0] : (!papas.length && soloTipo && incluidas.length === 1 ? incluidas[0] : null);
+      if (add.options.papas === parser.MITAD && unico && !this._mitadEn(this._product(unico.key))) {
+        plan.adds = [];
+        plan.swapNote = MITAD_SOLO;
+        plan.changed = true;
+        return;
+      }
       if (papas.length === 1 && papas[0].options.papas !== add.options.papas
-        && this._papasTypes(papas[0].key === 'papas' ? papas[0].size : null).includes(add.options.papas)) {
+        && this._papasFor(papas[0]).includes(add.options.papas)) {
         papas[0].options.papas = add.options.papas;
         papas[0].missing = papas[0].missing.filter(x => x !== 'papas');
         plan.adds = [];
@@ -1233,7 +1287,7 @@ class OrderBot {
       } else if (!papas.length && soloTipo) {
         // Las papas que vienen con su combo o sus boneless
         const con = cart.filter(c => c.options && c.options.papas && c.options.papas !== parser.SIN_PAPAS && !c.missing.includes('papas'));
-        if (con.length === 1 && con[0].options.papas !== add.options.papas && this._papasTypes().includes(add.options.papas)) {
+        if (con.length === 1 && con[0].options.papas !== add.options.papas && this._papasFor(con[0]).includes(add.options.papas)) {
           con[0].options.papas = add.options.papas;
           plan.adds = [];
           plan.swapNote = `Listo, papas ${add.options.papas.toLowerCase()} en su ${this._lineName(con[0])} 👍`;
@@ -1315,7 +1369,7 @@ class OrderBot {
     if (sinPapas && !removePending && !adds.length) {
       if (sinPapas === 'ask' && !st.asking.noOnce) {
         st.asking.noOnce = true;
-        await this._say(chat, `Las papas ya vienen con su ${p.nombre} 🍟 ¿Se las pongo ${this._tiposTexto(this._papasTypes())}, o lo prefiere *sin papas*?`);
+        await this._say(chat, `Las papas ya vienen con su ${p.nombre} 🍟 ¿Se las pongo ${this._tiposTexto(this._papasFor(line))}, o lo prefiere *sin papas*?`);
         return true;
       }
       line.options.papas = parser.SIN_PAPAS;
@@ -1380,7 +1434,7 @@ class OrderBot {
         const head = t.slice(0, Math.min(...adds.map(l => l.pos)));
         const v = what === 'size' ? parser.resolveSize(p, head) : parser.resolveOption(this.menu, what, head);
         const ok = v && (what === 'size' ? this._sizesFor(line).some(sz => sz.nombre === v)
-          : (what !== 'papas' || this._papasTypes(p.key === 'papas' ? line.size : null).includes(v)));
+          : (what !== 'papas' || this._papasFor(line).includes(v)));
         if (ok) {
           if (what === 'size') line.size = v; else line.options[what] = v;
           line.missing = line.missing.filter(x => x !== what);
@@ -1409,7 +1463,7 @@ class OrderBot {
       const opts = (p.opciones || []).map(o => {
         const op = this.menu.opciones[o];
         if (!op) return '';
-        const valores = o === 'papas' ? this._papasTypes() : Object.keys(op.valores);
+        const valores = o === 'papas' ? this._papasFor({ key: p.key }) : Object.keys(op.valores);
         return valores.length ? `${op.etiqueta.toLowerCase()}: ${valores.join(' o ')}` : '';
       }).filter(Boolean).join('; ');
       const desc = p.descripcion || p.detalle || '';
@@ -1439,7 +1493,7 @@ class OrderBot {
       text,
       negocio: this.menu.negocio,
       menuText: this._menuTextForAI(),
-      rulesText: `- ${this._papasRule().replace(/[*🍟]/g, '').replace(/\n/g, '\n- ')}\n- ${this._comboRule().replace(/[*👍]/g, '')} Si lo nuevo cuesta menos, el precio del combo no baja.`,
+      rulesText: `- ${this._papasRule().replace(/[*🍟]/g, '').replace(/\n/g, '\n- ')}${this._mitadRule() ? `\n- ${this._mitadRule()}` : ''}\n- ${this._comboRule().replace(/[*👍]/g, '')} Si lo nuevo cuesta menos, el precio del combo no baja.`,
       scheduleText: SCHEDULE_TEXT,
       cartText: cart,
       stateText,
@@ -1483,7 +1537,7 @@ class OrderBot {
       const o = parser.normalize(out.opcion);
       let v = what === 'size' ? parser.resolveSize(p, o) : parser.resolveOption(this.menu, what, o);
       if (v && what === 'size' && !this._sizesFor(pending).some(sz => sz.nombre === v)) v = null;
-      if (v && what === 'papas' && !this._papasTypes(p.key === 'papas' ? pending.size : null).includes(v)) v = null;
+      if (v && what === 'papas' && !this._papasFor(pending).includes(v)) v = null;
       if (!v && what === 'papas' && p.key !== 'papas' && p.key !== 'papas_burger' && /\bsin\b/.test(o)) v = parser.SIN_PAPAS;
       if (v) {
         if (what === 'size') pending.size = v; else pending.options[what] = v;
@@ -1509,7 +1563,7 @@ class OrderBot {
           }
           for (const [k, v] of Object.entries(l.options || {})) {
             if (!pending.missing.includes(k)) continue;
-            if (k === 'papas' && v !== parser.SIN_PAPAS && !this._papasTypes().includes(v)) continue;
+            if (k === 'papas' && v !== parser.SIN_PAPAS && !this._papasFor({ key: pending.key }).includes(v)) continue;
             pending.options[k] = v; pending.missing = pending.missing.filter(x => x !== k); changed = true;
           }
           return false;
@@ -1561,10 +1615,17 @@ class OrderBot {
       await this._say(chat, this._papasRule());
       return true;
     }
+    // "¿pueden ser mitad y mitad?" justo cuando se le pregunta el tipo de papas: es su respuesta
+    const asked = st.state === 'ask_option' && st.asking && st.asking.what === 'papas' ? st.cart[st.asking.idx] : null;
+    if (asked && parser.saysMitad(t) && this._papasFor(asked).includes(parser.MITAD)) return false;
     const lines = parser.parseOrderText(this.menu, text);
     if (!lines.length) return false;
     const keys = [...new Set(lines.map(l => l.key))].slice(0, 3);
     const parts = keys.map(k => this._productInfo(k)).filter(Boolean);
+    // "¿las papas pueden ser mitad y mitad?"
+    if (parser.saysMitad(t) && this._mitadEn(this._product('papas'))) {
+      parts.unshift(this._papasTypes().length > 1 ? `Sí 👍 ${MITAD_SOLO}` : 'Por ahora no tenemos papas mitad y mitad 😔');
+    }
     const canAdd = st.state === 'ordering' || st.state === 'more';
     if (canAdd) st.lastAsked = lines.filter(l => parser.isAvailable(this._product(l.key)));
     await this._say(chat, parts.join('\n\n') + (canAdd && st.lastAsked.length ? '\n\n¿Se lo anoto? 😊' : ''));
@@ -2208,6 +2269,7 @@ class OrderBot {
         // Combo con cambios: "en vez de aros, papas M"
         if (l.cambios && l.cambios.length) line.cambios = l.cambios.map(c => ({ slot: c.slot, a: c.a ? { key: c.a.key, size: c.a.size || null } : null }));
         if (l.cambioSlot != null) line.cambioSlot = l.cambioSlot; // falta saber por cuál cambia esa parte
+        if (l.wantedPapas) line.wantedPapas = l.wantedPapas;
         st.cart.push(line);
       }
     }
@@ -2225,7 +2287,7 @@ class OrderBot {
   /** "En XL no tenemos papas gajo 😔 (sí hay en *M*)" o "Por ahora no tenemos papas gajo 😔". */
   _noHayPapas(tipo, size) {
     const nombre = `papas ${String(tipo).toLowerCase()}`;
-    if (size && this._papasTypes().includes(tipo)) {
+    if (size && this._papasFor({ key: 'papas' }).includes(tipo)) {
       const otros = this._sizesFor({ key: 'papas', options: { papas: tipo } }).map(sz => `*${sz.nombre}*`);
       return `En *${size}* no tenemos ${nombre} 😔${otros.length ? ` (sí hay en ${otros.join(' o ')})` : ''}`;
     }
@@ -2271,6 +2333,9 @@ class OrderBot {
         const donde = size && this._papasTypes().length > 1 ? `En *${size}* solo` : 'Por ahora solo';
         return `${label}${donde} tenemos papas *${tipos[0].toLowerCase()}* 🍟 ¿Se las pongo así?`;
       }
+      // En combos y en órdenes M o XL también pueden ir mitad y mitad
+      const validos = this._papasFor(line);
+      if (validos.includes(parser.MITAD)) return `${label}¿Las papas ${this._tiposTexto(validos)}?`;
     }
     const op = this.menu.opciones[what];
     return `${label}${op ? op.pregunta : '¿Cuál prefiere?'}`;
@@ -2364,8 +2429,13 @@ class OrderBot {
       const size2 = sz || line.size;
       const tipo2 = tp || line.options.papas || line.wantedPapas;
       const cambia = (sz && sz !== line.size) || (tp && tp !== line.options.papas);
+      // Se le preguntaba el tamaño y cambió de tipo ("mejor gajo"): se anota y se sigue con el tamaño
+      if (what === 'size' && tp && !sz && line.options.papas && tp !== line.options.papas && this._papasFor({ key: 'papas' }).includes(tp)) {
+        line.options.papas = tp;
+        return this._askPendingOrMore(chat, st);
+      }
       if (cambia && size2 && tipo2) {
-        const oculto = (p._ocultoPor || {})[`${tipo2} ${size2}`] || !parser.sizeAvailable(p, size2);
+        const oculto = !this._papasFor({ key: 'papas', size: size2 }).includes(tipo2) || !parser.sizeAvailable(p, size2);
         if (!oculto) {
           line.size = size2;
           line.options.papas = tipo2;
@@ -2401,6 +2471,8 @@ class OrderBot {
       }
     } else {
       value = parser.resolveOption(this.menu, what, t);
+      // Se le preguntó el tipo de papas: "mitad", "mixtas" o, en una sola orden, "de las dos"
+      if (!value && what === 'papas' && this._mitadEn(p) && parser.saysMitad(t, line.qty === 1 ? 2 : 1)) value = parser.MITAD;
       if (!value && num) value = Object.keys(this.menu.opciones[what]?.valores || {})[Number(num[1]) - 1] || null;
     }
     // Lo oculto en la web no se anota
@@ -2418,7 +2490,13 @@ class OrderBot {
         st.papasOffered = true;  // ya dijo que no: no se le vuelven a ofrecer
         return this._askPendingOrMore(chat, st);
       }
-      if (value && !tipos.includes(value)) {
+      if (value === parser.MITAD && !this._mitadEn(p)) {
+        // Complemento de $25 y papas de los boneless: van de un solo tipo
+        line.wantedPapas = parser.MITAD;
+        await this._say(chat, `${MITAD_SOLO}\n${this._questionFor(line, what, st)}`);
+        return;
+      }
+      if (value && !this._papasFor(line).includes(value)) {
         line.wantedPapas = value;
         const q = tipos.length === 1 ? `¿Se las pongo *${tipos[0].toLowerCase()}*?` : this._questionFor(line, what, st);
         await this._say(chat, `${this._noHayPapas(value, size)} ${q}`);
@@ -2432,7 +2510,7 @@ class OrderBot {
       for (const other of line.missing.filter(x => x !== what)) {
         let v = other === 'size' ? parser.resolveSize(p, t) : parser.resolveOption(this.menu, other, t);
         if (v && other === 'size' && !this._sizesFor(line).some(sz => sz.nombre === v)) v = null;
-        if (v && other === 'papas' && !this._papasTypes().includes(v)) { noHay = v; v = null; }
+        if (v && other === 'papas' && !this._papasFor({ key: line.key }).includes(v)) { noHay = v; v = null; }
         if (v) {
           if (other === 'size') line.size = v; else line.options[other] = v;
           line.missing = line.missing.filter(x => x !== other);
@@ -2681,7 +2759,11 @@ class OrderBot {
     // Se ofrecieron papas para su hamburguesa/hot dog: "sí", "gajo", "francesas"
     const soloPapasSinTamano = lines.length === 1 && lines[0].key === 'papas' && lines[0].missing.includes('size')
       && !/(aparte|orden|suelta|sola|separad)/.test(t);
-    if (!negOnly && (!lines.length || soloPapasSinTamano) && st.papasOffer === 'complemento') {
+    // "mitad y mitad" no va en el complemento: es una orden M o XL
+    const pideMitad = !negOnly && (!lines.length || soloPapasSinTamano) && st.papasOffer === 'complemento'
+      && parser.resolveOption(this.menu, 'papas', t) === parser.MITAD;
+    if (pideMitad && !lines.length) lines = [{ key: 'papas', qty: 1, size: null, options: { papas: parser.MITAD }, missing: ['size'] }];
+    if (!negOnly && !pideMitad && (!lines.length || soloPapasSinTamano) && st.papasOffer === 'complemento') {
       let tipoPapas = parser.resolveOption(this.menu, 'papas', t);
       if (tipoPapas || soloPapasSinTamano || (YES_RE.test(t) && !(st.lastAsked && st.lastAsked.length))) {
         // La oferta ya decía cuál hay: si solo queda un tipo, es ese
@@ -3099,6 +3181,9 @@ class OrderBot {
           String(l.nota || '').split(', ').filter(n => n && !l.cambios.includes(n)).join(', '), // sin repetir "sin papas"
         ].filter(Boolean).join(' · '),
       };
+      // Lo que eligió (salsa, tipo de papas), en corto: sale en el total y en el ticket del cliente
+      const elegido = this._optionBits(l).join(', ');
+      if (elegido) item.waOpciones = elegido;
       if (l.productId != null) { item.id = l.productId; item.productId = l.productId; }
       return item;
     });
@@ -3393,7 +3478,11 @@ class OrderBot {
         const subtotal = Number(order.subtotal || 0);
         const total = Number(order.total) > 0 ? Number(order.total) : subtotal + fee;
         const rows = (Array.isArray(order.items) ? order.items : [])
-          .map(it => `• ${Number(it.quantity || 1)} ${it.name}${it.specifications ? ` (${it.specifications})` : ''} — ${fmt(it.price)}`);
+          .map((it) => {
+            // Lo elegido (salsa, papas) y luego los cambios e indicaciones, sin repetir ("sin papas")
+            const bits = [...new Set([...String(it.waOpciones || '').split(', '), ...String(it.specifications || '').split(' · ')].filter(Boolean))];
+            return `• ${Number(it.quantity || 1)} ${it.name}${bits.length ? ` (${bits.join(' · ')})` : ''} — ${fmt(it.price)}`;
+          });
         rows.push(`• Envío — ${fee > 0 ? fmt(fee) : 'gratis 🎉'}`);
         st.ticket = { rows: rows.slice(0, -1), fee, orderNumber: order.orderNumber || '' };
         const msg = `Su pedido 🧾\n${rows.join('\n')}\n\nEl total de su pedido es *${fmt(total)}* (${fee > 0 ? `${fmt(fee)} de envío` : 'envío gratis'}).\n¿Confirmamos su pedido? 😊`;
