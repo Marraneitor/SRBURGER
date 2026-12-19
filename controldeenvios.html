@@ -753,7 +753,7 @@
     </div>
 
     <!-- Firebase Configuration -->
-    <script src="js/sr-wa-tools.js?v=2026-12-19a"></script>
+    <script src="js/sr-wa-tools.js?v=2026-12-19b"></script>
     <script type="module" src="js/firebase-config.js"></script>
     
     <script>
@@ -1832,7 +1832,7 @@
                                 </div>
                             </div>
 
-                            ${typeof renderWaBotPanel === 'function' ? renderWaBotPanel(order) : ''}
+                            ${typeof renderWaBotPanel === 'function' ? renderWaBotPanel(order, { shippingBox: false }) : ''}
 
                             <!-- Order Items -->
                             <div class="mb-4 order-products">
@@ -2040,6 +2040,7 @@
                     <i class="fas fa-location-dot mr-2"></i>
                     Ver en Maps
                 </button>
+                ${typeof renderWaShippingBox === 'function' ? renderWaShippingBox(order) : ''}
                 <button data-wa-ticket-btn="${order.id}" onclick="sendVirtualTicket('${order.id}')" class="w-full kitchen-action-btn" style="background:linear-gradient(135deg,#F59E0B,#D97706);color:#fff;border:none;border-radius:12px;padding:0.75rem 0.5rem;font-weight:700;cursor:pointer;transition:all 0.2s;">
                     <i class="fas fa-receipt mr-2"></i>
                     Enviar ticket

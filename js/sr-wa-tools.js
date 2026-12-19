@@ -2,9 +2,10 @@
  * js/sr-wa-tools.js — Herramientas de WhatsApp para Control de envíos.
  *
  * 1) Pedidos del bot de WhatsApp (source === 'whatsapp-bot'):
- *    panel con "Ver en Maps" y el costo de envío. Al pulsar "Enviar" se guarda
- *    `waShippingFee` en el pedido; el bot (servidor local) le escribe al cliente
- *    el total con envío y le pregunta si confirma; después, cómo paga.
+ *    panel del pedido (renderWaBotPanel) y casilla del costo de envío junto a los
+ *    botones (renderWaShippingBox). Al pulsar "Enviar" se guarda `waShippingFee` en
+ *    el pedido; el bot (servidor local) le escribe al cliente el total con envío y
+ *    le pregunta si confirma; después, cómo paga.
  * 2) "Enviar ticket": dibuja un ticket con logo y lo manda por WhatsApp al cliente
  *    (servidor local). Si el servidor no está, lo comparte/descarga como imagen.
  *
@@ -39,52 +40,125 @@
   }
 
   // ── 1) Panel de pedidos del bot ─────────────────────────────────────────
-  function renderWaBotPanel(order) {
-    if (!order || order.source !== 'whatsapp-bot') return '';
-    const { subtotal } = orderTotals(order);
-    const address = (order.customer && order.customer.address) || '';
-    const sentAt = order.waShippingSentAt;
-    const requested = order.waShippingFee != null && !sentAt;
-    const feeVal = order.waShippingFee != null ? Number(order.waShippingFee) : '';
+  // Lo que se va tecleando en cada casilla de envío. La página vuelve a pintar todas las
+  // tarjetas cuando cambia cualquier pedido; sin esto se borraría lo escrito a medias.
+  const feeDrafts = new Map();
 
-    let shippingHtml;
-    if (sentAt) {
-      // En qué va el cliente: confirmar el pedido → decir cómo paga
-      let statusHtml;
-      if (order.paymentMethod && order.paymentMethod !== 'Por confirmar') {
-        statusHtml = `<div class="mt-1 text-sm text-slate-200"><i class="fa-solid fa-wallet mr-1 text-green-300"></i>Pago: <b>${esc(order.paymentMethod)}</b>${order.cashAmount ? ` · paga con ${money(order.cashAmount)} · cambio ${money(order.changeAmount)}` : ''}</div>`;
-      } else if (order.waConfirmedAt) {
-        statusHtml = '<div class="mt-1 text-xs text-slate-300"><i class="fa-solid fa-circle-check mr-1 text-emerald-300"></i>El cliente confirmó su pedido. Esperando que diga cómo paga…</div>';
+  function rememberBotFee(orderId, value) {
+    // Vacío también cuenta: si borró la casilla para corregir, no debe reaparecer lo guardado
+    feeDrafts.set(orderId, String(value == null ? '' : value).replace(/[^\d.]/g, '').slice(0, 7));
+  }
+
+  /**
+   * Si se estaba escribiendo en la casilla cuando la página la volvió a pintar, regresa el cursor
+   * al final de lo escrito. Si no se puede, borra lo que iba: mejor volver a teclearlo que mandar
+   * una cifra a medias.
+   */
+  function keepFeeFocus(orderId) {
+    if (typeof document === 'undefined') return;
+    const id = `wa-fee-${orderId}`;
+    const active = document.activeElement;
+    if (!active || active.id !== id) return;
+    const restore = () => {
+      const el = document.getElementById(id);
+      if (!el || el === document.activeElement) return;
+      el.focus({ preventScroll: true });
+      if (document.activeElement === el) {
+        const v = el.value; el.value = ''; el.value = v; // deja el cursor al final
       } else {
-        statusHtml = '<div class="mt-1 text-xs text-slate-400">Esperando que el cliente confirme su pedido…</div>';
+        feeDrafts.delete(orderId);
+        el.value = '';
       }
-      // El bot pidió ayuda de una persona en este pedido (ej. el cliente quiere cambiar algo)
-      const helpHtml = order.waNeedsHuman
-        ? `<div class="mt-2 text-xs font-semibold text-amber-300"><i class="fa-solid fa-triangle-exclamation mr-1"></i>${esc(order.waNeedsHuman)}</div>`
-        : '';
-      shippingHtml = `
+    };
+    Promise.resolve().then(restore);
+    setTimeout(restore, 0);
+  }
+
+  /** En qué va el cliente después de recibir el total: confirmar el pedido → decir cómo paga. */
+  function botStatusHtml(order) {
+    let statusHtml;
+    if (order.paymentMethod && order.paymentMethod !== 'Por confirmar') {
+      statusHtml = `<div class="mt-1 text-sm text-slate-200"><i class="fa-solid fa-wallet mr-1 text-green-300"></i>Pago: <b>${esc(order.paymentMethod)}</b>${order.cashAmount ? ` · paga con ${money(order.cashAmount)} · cambio ${money(order.changeAmount)}` : ''}</div>`;
+    } else if (order.waConfirmedAt) {
+      statusHtml = '<div class="mt-1 text-xs text-slate-300"><i class="fa-solid fa-circle-check mr-1 text-emerald-300"></i>El cliente confirmó su pedido. Esperando que diga cómo paga…</div>';
+    } else {
+      statusHtml = '<div class="mt-1 text-xs text-slate-400">Esperando que el cliente confirme su pedido…</div>';
+    }
+    // El bot pidió ayuda de una persona en este pedido (ej. el cliente quiere cambiar algo)
+    const helpHtml = order.waNeedsHuman
+      ? `<div class="mt-2 text-xs font-semibold text-amber-300"><i class="fa-solid fa-triangle-exclamation mr-1"></i>${esc(order.waNeedsHuman)}</div>`
+      : '';
+    return `
         <div class="flex items-center gap-2 text-sm font-semibold text-emerald-300">
           <i class="fa-solid fa-circle-check text-base"></i>
           Envío ${money(order.waShippingFee)} enviado al cliente · Total ${money(orderTotals(order).total)}
         </div>
         ${statusHtml}${helpHtml}`;
-    } else {
-      shippingHtml = `
+  }
+
+  /** Casilla del costo de envío + botón Enviar (mientras el bot no se lo haya mandado al cliente). */
+  function feeFormHtml(order) {
+    const requested = order.waShippingFee != null;
+    const saved = requested ? Number(order.waShippingFee) : '';
+    const draft = feeDrafts.get(order.id);
+    const feeVal = draft != null ? draft : saved;
+    keepFeeFocus(order.id);
+    return `
         <label for="wa-fee-${order.id}" class="block text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1">Costo de envío</label>
         <div class="flex gap-2">
-          <div class="relative flex-1">
+          <div class="relative flex-1 min-w-0">
             <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-bold">$</span>
-            <input id="wa-fee-${order.id}" type="number" inputmode="numeric" min="0" step="5" value="${feeVal}"
+            <input id="wa-fee-${order.id}" type="number" inputmode="numeric" min="0" step="5" value="${esc(feeVal)}"
               placeholder="60" class="w-full pl-7 pr-3 py-3 rounded-2xl bg-slate-900 border border-slate-600 text-slate-100 text-lg font-bold focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500"
+              oninput="rememberBotFee('${order.id}', this.value)"
               onkeydown="if(event.key==='Enter'){sendBotShipping('${order.id}')}">
           </div>
           <button type="button" onclick="sendBotShipping('${order.id}')" data-wa-ship-btn="${order.id}"
-            class="px-5 py-3 rounded-full font-bold text-white bg-green-600 hover:bg-green-500 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 transition-all duration-200 shadow-md">
+            class="shrink-0 px-5 py-3 rounded-full font-bold text-white bg-green-600 hover:bg-green-500 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 transition-all duration-200 shadow-md">
             <i class="fa-solid fa-paper-plane mr-1"></i> Enviar
           </button>
         </div>
-        ${requested ? `<div class="mt-2 text-xs text-amber-300"><i class="fa-solid fa-clock mr-1"></i>Guardado (${money(feeVal)}). El bot se lo manda al cliente en unos segundos; necesita el servidor de WhatsApp encendido.</div>` : '<div class="mt-2 text-xs text-slate-400">El cliente recibe el total con envío y el bot le pregunta si confirma su pedido.</div>'}`;
-    }
+        ${requested ? `<div class="mt-2 text-xs text-amber-300"><i class="fa-solid fa-clock mr-1"></i>Guardado (${money(saved)}). El bot se lo manda al cliente en unos segundos; necesita el servidor de WhatsApp encendido.</div>` : '<div class="mt-2 text-xs text-slate-400">El cliente recibe el total con envío y el bot le pregunta si confirma su pedido.</div>'}`;
+  }
+
+  /**
+   * Casilla del costo de envío para ponerla junto a los botones del pedido (Ver en Maps, Marcar
+   * como listo…). Solo sale en pedidos del bot. Ya enviado, queda una línea de confirmación.
+   */
+  function renderWaShippingBox(order) {
+    if (!order || order.source !== 'whatsapp-bot') return '';
+    if (order.waShippingSentAt) feeDrafts.delete(order.id);
+    const inner = order.waShippingSentAt
+      ? `<div class="flex items-center gap-2 text-sm font-semibold text-emerald-300"><i class="fa-solid fa-circle-check text-base"></i>Envío ${money(order.waShippingFee)} enviado al cliente</div>`
+      : feeFormHtml(order);
+    return `
+      <div class="rounded-2xl border border-green-500/40 bg-green-950/40 p-3 shadow-sm text-left" data-wa-ship-box="${order.id}" onclick="event.stopPropagation()">
+        ${inner}
+      </div>`;
+  }
+
+  /**
+   * Panel del pedido del bot: de dónde viene, total sin envío, dirección y en qué va el cliente.
+   * Trae también "Ver en Maps" y la casilla de envío, salvo con { shippingBox: false }, que es
+   * para las páginas que ponen la casilla junto a sus botones con renderWaShippingBox(order).
+   */
+  function renderWaBotPanel(order, opts) {
+    if (!order || order.source !== 'whatsapp-bot') return '';
+    const withBox = !(opts && opts.shippingBox === false);
+    const { subtotal } = orderTotals(order);
+    const address = (order.customer && order.customer.address) || '';
+    const sent = !!order.waShippingSentAt;
+    if (sent) feeDrafts.delete(order.id);
+
+    const mapsHtml = withBox ? `
+        <button type="button" onclick="viewLocation('${order.id}')"
+          class="w-full mb-3 py-3 rounded-full font-bold text-white bg-blue-600 hover:bg-blue-500 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 transition-all duration-200 shadow-md">
+          <i class="fa-solid fa-route mr-2 text-lg"></i>Ver en Maps (ruta y distancia)
+        </button>` : '';
+    let bottomHtml = '';
+    if (sent) bottomHtml = botStatusHtml(order);
+    else if (withBox) bottomHtml = feeFormHtml(order);
+    else if (order.waShippingFee == null) bottomHtml = '<div class="text-xs text-slate-400"><i class="fa-solid fa-truck-fast mr-1"></i>Falta poner el costo de envío (junto a los botones del pedido).</div>';
 
     return `
       <div class="mb-4 rounded-2xl border border-green-500/40 bg-green-950/40 p-4 shadow-sm" onclick="event.stopPropagation()">
@@ -94,12 +168,8 @@
           </span>
           <span class="text-sm text-slate-300">Sin envío: <b class="text-slate-100">${money(subtotal)}</b></span>
         </div>
-        <div class="text-sm text-slate-200 mb-3"><i class="fa-solid fa-location-dot text-green-300 mr-1"></i>${esc(address) || '<span class="text-slate-400">Sin dirección</span>'}</div>
-        <button type="button" onclick="viewLocation('${order.id}')"
-          class="w-full mb-3 py-3 rounded-full font-bold text-white bg-blue-600 hover:bg-blue-500 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 transition-all duration-200 shadow-md">
-          <i class="fa-solid fa-route mr-2 text-lg"></i>Ver en Maps (ruta y distancia)
-        </button>
-        ${shippingHtml}
+        <div class="text-sm text-slate-200${mapsHtml || bottomHtml ? ' mb-3' : ''}"><i class="fa-solid fa-location-dot text-green-300 mr-1"></i>${esc(address) || '<span class="text-slate-400">Sin dirección</span>'}</div>${mapsHtml}
+        ${bottomHtml}
       </div>`;
   }
 
@@ -126,6 +196,7 @@
         waShippingFee: fee,
         waShippingRequestedAt: new Date().toISOString(),
       });
+      feeDrafts.delete(orderId);
       notify(`Envío ${money(fee)} guardado. Total ${money(total)}. El bot avisa al cliente.`, 'success');
     } catch (e) {
       console.error('[Envío bot]', e);
@@ -430,6 +501,8 @@
   }
 
   window.renderWaBotPanel = renderWaBotPanel;
+  window.renderWaShippingBox = renderWaShippingBox;
+  window.rememberBotFee = rememberBotFee;
   window.sendBotShipping = sendBotShipping;
   window.sendVirtualTicket = sendVirtualTicket;
   window.buildTicketCanvas = buildTicketCanvas;
