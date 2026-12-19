@@ -174,6 +174,8 @@ const NOT_INGREDIENT = new Set(['un', 'una', 'unos', 'unas', 'uno', 'dos', 'tres
   'mas', 'todo', 'eso', 'otra', 'otro', 'y', 'o', 'ni', 'el', 'la', 'los', 'las', 'mi', 'su', 'me', 'le', 'que', 'ya', 'solo', 'mejor',
   'aparte', 'si', 'no', 'bien', 'extra', 'doble', 'en', 'a', 'de', 'del', 'al', 'nada', 'luego', 'despues', 'ahorita', 'rapido']);
 const INGREDIENTS = '(?:cebolla|jitomate|tomate|lechuga|pepinillos?|pepino|queso|tocino|mayonesa|mostaza|catsup|ketchup|aderezos?|salsas?|chiles?|jalapenos?|picante|pina|aguacate|verduras?|jamon|salchicha|chorizo|cheddar|crema|ajonjoli)';
+// ¿La indicación es de cocina? ("sin cebolla", "bien dorada") y no de otra cosa ("sin timbre")
+const KITCHEN_NOTE_RE = new RegExp(`\\b${INGREDIENTS}\\b|\\b(?:cocid|dorad|hech|tostad|frit)[ao]s?\\b|\\btermino medio\\b|\\btres cuartos\\b|\\b(?:partid|cortad)[ao]s?\\b`);
 const NOTE_PHRASES_RE = new RegExp('\\b(?:bien\\s+(?:cocid|dorad|hech|tostad|frit)[ao]s?|termino\\s+medio|tres\\s+cuartos|poco\\s+(?:cocid|hech|dorad)[ao]s?'
   + '|(?:partid|cortad)[ao]s?\\s+(?:a\\s+la\\s+mitad|en\\s+(?:dos|2|cuatro|4))'
   + `|(?:(?:la|el|las|los)\\s+)?${INGREDIENTS}\\s+aparte|(?:con\\s+)?(?:poca|poco)\\s+${INGREDIENTS})\\b`, 'g');
@@ -246,4 +248,4 @@ function extractNotes(t, spans = []) {
   return notes.sort((a, b) => a.pos - b.pos);
 }
 
-module.exports = { classify, extractNotes, FILLER, SWAP_TO_RE };
+module.exports = { classify, extractNotes, FILLER, SWAP_TO_RE, KITCHEN_NOTE_RE };

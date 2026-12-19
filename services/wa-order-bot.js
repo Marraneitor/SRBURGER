@@ -61,6 +61,7 @@ const RECEIPT_WAIT_RE = /\b(ahorita|orita|al rato|en un (?:momento|momentito|rat
 const TRANSFER_AGAIN_RE = /\b(repit\w*|reenvi\w*|otra vez|de nuevo|no (?:me )?(?:llego|llegaron|aparece\w*|salio|salieron)|cual es|pasame|paseme|mandame|mandeme|datos|clabe|cuenta|banco|a nombre)\b/;
 // Estados con el pedido ya en Control de envíos: no se olvidan al pasar el chat a una persona
 const AFTER_ORDER_STATES = ['confirm_order', 'ask_payment', 'ask_cash', 'await_receipt'];
+const ORDER_PLACED_STATES = ['awaiting_shipping', ...AFTER_ORDER_STATES, 'done']; // el pedido ya está en Control de envíos
 const CLOSED_MENU_MS = 30 * MIN;      // cerrado: aviso de horario + menú, máximo cada 30 min por chat
 const CLOSED_REMINDER_MS = 2 * MIN;   // cerrado: entre medio, recordatorio corto máximo cada 2 min
 
@@ -120,6 +121,60 @@ const MAIN_TYPES = ['burger', 'hotdog', 'combo', 'boneles'];
 // Palabras de una dirección (para no confundir "y una coca" con la dirección)
 const ADDRESS_WORD_RE = /\b(?:calle|av|avenida|col|colonia|fracc\w*|privada|priv|cerrada|andador|callejon|manzana|mz|lote|lt|numero|num|entre|esquina|esq|frente|casa|depto|departamento|edificio|interior|int|cp|referencia|porton|barrio|ejido|carretera|km|blvd|boulevard|bulevar|infonavit|unidad|sector|zona|centro|local|tienda|iglesia|escuela|parque)\b|#/;
 const EDIT_HINT_RE = /\b(?:quita\w*|quite\w*|cambia\w*|cambie\w*|sustitu\w+|ree?mplaz\w+|intercambi\w+|agrega\w*|anade\w*|falt[ao]\w*|mejor|cancela\w*|ya\s+no)\b/;
+// ── Paso de la dirección: mensajes que NO son la dirección ───────────────────
+// Lugares y palabras de una dirección (más amplio que ADDRESS_WORD_RE; solo para saber si el
+// mensaje trae una dirección aunque venga con una pregunta: "¿cuánto es de envío a calle Morelos 12?")
+const ADDR_PLACE_RE = new RegExp(`${ADDRESS_WORD_RE.source}|\\b(?:cuadras?|oxxo|primaria|secundaria|kinder|prepa|hospital|clinica|imss|gasolinera|farmacia|mercado|plaza|torre|condominio|residencial|villas?|lomas|atras|enfrente|junto|pasando|contraesquina|taller|taqueria|abarrotes|bodega|estadio|cancha|puente|glorieta|semaforo|caseta|rancho|rancheria|congregacion|ampliacion|seccion|circuito|retorno|prolongacion|calzada|paseo|libramiento|malecon|playa)\\b`, 'g');
+// "la misma", "a la de siempre", "es para la misma dirección de siempre"
+const SAME_PREFIX_RE = /^(misma|la misma|igual|la de siempre|misma direccion)\b/;
+const SAME_ADDRESS_RE = /^(?:(?:es|seria|si|a|en|para|que sea)[ ,]+)*(?:(?:la|el|al|lo)\s+)?(?:(?:de|donde)\s+siempre|mism[ao]s?|igual|de la (?:otra|ultima) vez|de la vez pasada|de (?:ayer|antes)|anterior)(?:\s+(?:direccion|direcion|ubicacion|domicilio|lugar|casa|de siempre|que siempre|(?:de|que) la otra vez|(?:de|que) la vez pasada|(?:de|que) antes|por favor|porfa|porfavor))*[\s.,]*$/;
+// "¿dónde están?", "¿me pasa su dirección?": pregunta por el local (solo hay servicio a domicilio)
+const ADDR_PICKUP_Q_RE = /\bdonde (?:estan|quedan|se ubican|se encuentran|los encuentro)(?: ubicad[oa]s| localizad[oa]s| ustedes)?\s*$|\b(?:donde (?:es|esta|queda|tienen)|cual es|me (?:das?|pasas?|mandas?|compartes?|puede[ns]? (?:dar|pasar|mandar|compartir))) (?:su|tu|la|el) (?:direccion|direcion|ubicacion|local|negocio|tienda|sucursal)\b|\b(?:tienen|hay) (?:local|sucursal)\b/;
+// "paso por él", "es para recoger", "para llevar"
+const ADDR_PICKUP_RE = /\b(?:paso|pasamos|pasare|pasar|voy|vamos|ir)(?: yo)? (?:por (?:el|ella|ellos|ellas)(?:\s*$|[,.])|por (?:el |mi |la |las |los )?(?:pedido|orden|comida|hamburguesas?|todo)\b|a (?:recoger|traer)\b)|\b(?:recoger(?:lo|la|los|las)?|recojo|recogemos)\b|\bpara llevar\b|\bsucursal\b|\bcomer ahi\b/;
+// "ahorita se la mando", "espere", "deje le pregunto", "te mando la ubicación"
+const ADDR_WAIT_RE = /\b(?:ahorita|orita|al rato|mas tarde|en un (?:momento|momentito|rato|ratito|minuto)|un (?:momento|momentito|minuto|segundo)|esper(?:e|a|eme|ame|enme|en)|aguant(?:e|a|eme|ame)|permit[ae]me|dej[ae](?:me)?(?: (?:le|te|lo|la))? (?:veo|checo|pregunto|reviso|busco|llego|consigo|confirmo)|voy a (?:preguntar|checar|ver|revisar|buscar|confirmar))\b/;
+const ADDR_PROMISE_RE = /\b(?:(?:le|te|les|se (?:la|lo)) (?:mando|envio|paso|comparto)|voy a (?:mandar|enviar|pasar|compartir))\b/;
+// "¿cómo mando la ubicación?", "no sé mi dirección"
+const ADDR_HOW_RE = /\bcomo (?:(?:le|te|se|la|lo) )*(?:mando|envio|comparto|hago|paso)\b|\bno (?:me )?se (?:como|mandar|enviar|compartir|(?:bien )?(?:mi|la) (?:direccion|direcion|calle|ubicacion))\b|\bno (?:puedo|me deja|se puede) (?:mandar|enviar|compartir)\b/;
+// Solo cortesías o "mi ubicación": "ok gracias 👍", "sale pues", "buenas noches", "es a domicilio por favor"
+const ADDR_COURTESY_RE = /\b(?:ok(?:ey|i|is)?|va|vale|sale|si+|sip|simon|claro|esta bien|de acuerdo|perfecto|excelente|(?:muchas |mil )?gracias|listo|enterad[oa]|entendido|bueno|bien|ya|hola|buen(?:as|os)?(?: (?:dias|tardes|noches))?|por favor|porfa|porfavor|no|nada mas|eso es todo|es todo|seria todo|solo eso|asi esta bien|pues|entonces|oiga|joven|amig[oa]|senor(?:a|ita)?|jefe|ja(?:ja)+|je(?:je)+|(?:es |seria |para |servicio )?a domicilio|(?:es )?(?:mi |la |su )?(?:ubicacion|direccion|direcion|domicilio)|(?:es )?(?:a |en |para )?(?:mi|la) casa|(?:es )?(?:a |en )?es[ae](?: mer[ao])?|(?:ahi|aqui|alla)(?: mero| es)?)\b/g;
+// "ya se la mandé", "arriba está", "es la que le mandé": dice que ya la dio y no llegó
+const ADDR_SENT_RE = /\bya (?:(?:se|te) (?:la|lo) |la |lo |le |te |les )?(?:mande|envie|pase|comparti|di|puse|escribi)\b|\b(?:arriba|ahi) (?:esta|se la mande|la mande|la puse)\b|\bes la que (?:le|te|les) (?:mande|envie|pase|di)\b/;
+// "¿aceptan tarjeta?", "es en efectivo", "me pasas tu cuenta", "traigo un billete de 500"
+const ADDR_PAY_RE = /\b(?:tarjeta|targeta|transferencia|trasferencia|tranferencia|transferir|transfiero|clabe|billete)\b|(?<!sufragio )\b(?:efectivo|efetivo)\b|\bpag(?:o|ar|are|amos) (?:con|en|por|al)\b|\b(?:puedo|se puede|puede|podria|voy a|para) pagar\b|\b(?:su|tu|una|la|numero de) cuenta\b|\b(?:te|le|les) deposito\b|\bdepositar\b|\b(?:traigo|tengo|tienes?|traes?|traen|tienen|llevan?)\b.{0,14}\b(?:feria|cambio|sencillo|suelto)\b|\bcambio de \d/;
+// "¿cuánto es de envío?", "¿tiene costo la entrega?"
+const ADDR_FEE_RE = /\b(?:envio|enbio|embio|flete)\b|\b(?:cobran?|cuesta|costo|precio|vale|sale)\b.{0,20}\b(?:llevar\w*|traer\w*|entrega|domicilio|mandar\w*)\b/;
+// "¿cuánto tarda?", "¿en cuánto tiempo llega?"
+const ADDR_TIME_RE = /\b(?:cuanto (?:tiempo|(?:se )?tarda\w*|(?:se )?demora\w*)|en cuanto (?:tiempo )?(?:llega\w*|esta\w*|sale\w*|queda\w*)|tarda\w* (?:mucho|poco)|que tanto (?:se )?tarda\w*|a que hora (?:llega\w*|estaria|esta)|como en cuanto|cuanto (?:le |les )?falta|falta mucho)\b/;
+// "¿cuánto sería?", "¿cuánto es en total?"
+const ADDR_TOTAL_RE = /\bcuanto (?:(?:le|les|te|me) )?(?:es|seria|sera|va a ser|sale|saldria|debo|voy a pagar|pagaria|pago|queda)\b|\b(?:cual|que) (?:es|seria) (?:el|mi) total\b|\b(?:el|en) total\b/;
+// "no entiendo", "¿cuál dirección?", "¿cómo?": no supo qué se le pide
+const ADDR_CONFUSED_RE = /^(?:como|que|cual|mande|perdon|eh|otra vez|de nuevo)$|\b(?:cual|que|de que) (?:direccion|direcion|ubicacion)\b|\bno (?:le |te |lo )?(?:entiendo|entendi|comprendo)\b|\ba que se refiere\b/;
+// "¿llegan a Las Choapas?", "¿sí entregan hasta Cosolea?"
+const ADDR_COVER_RE = /^(?:(?:hola|oiga|oye|disculpe|perdon|una pregunta|pregunta|y|si|no se si|sabe si)[ ,]+)*(?:llegan|entregan|reparten|llevan|mandan|envian|cubren|tienen (?:servicio|reparto|entrega)|hay (?:servicio|reparto|entrega)|hacen (?:envios|entregas))\b/;
+const ADDR_SCHEDULE_RE = /\b(?:horario|a que hora|hasta que hora|abren|cierran)\b/;
+// Otra pregunta cualquiera ("¿tienen promociones?", "¿quién me lo trae?")
+const ADDR_QUESTION_RE = /^(?:(?:hola|oiga|oye|disculpe|perdon|una pregunta|pregunta|y)[ ,]+)*(?:que|cual(?:es)?|cuando|cuant[oa]s?|quien|tienen|tienes?|hay|puedo|puede[ns]?|podria[ns]?|aceptan|manejan|hacen|venden|traen|incluye[ns]?|me (?:puede[ns]?|podria[ns]?|pasa[ns]?|da[ns]?|regala[ns]?)|se puede)\b/;
+// "mi dirección es…", "vivo en…", "mándelo a…"
+const ADDR_LEAD_RE = /\b(?:mi (?:direccion|direcion|domicilio|casa) es|la direccion es|vivo en|estoy en|es en la|es para la|seria (?:a|en|para) la|(?:mand|envi|llev)[ae]\w* a)\b/;
+// Lo que cierra el pedido antes de dar la dirección: "no", "es todo", "sería todo, gracias"
+const CLOSING_LEAD_RE = /^\s*(?:(?:no+|nop|nel|nada(?:\s+m[aá]s)?|es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|as[ií]\s+est[aá]\s+bien|listo|ya(?:\s+es\s+todo)?|s[oó]lo\s+eso|(?:muchas\s+)?gracias|por\s+favor|porfa)(?![a-záéíóúñ])[\s,.;:!-]*)+/i;
+const ASK_ADDRESS_AGAIN = '¿Me comparte su ubicación 📍 o me escribe la dirección completa (calle, número y colonia)? 🙏';
+// "no, a la misma" / "ok la misma" / "ya la tienen, es la misma": lo que va antes de decir que es la misma dirección
+const SAME_LEAD_RE = /^(?:(?:no+|ok(?:ey)?|va|vale|sale|claro(?: que si)?|pues|si+|sip|simon|ya|por favor|porfa|porfavor|gracias|listo|bueno|mire?|oiga|oye|joven|amig[oa]|ya (?:la|lo) (?:tienen?|saben?|conocen?)|(?:a|en|para) (?:mi|la) casa|a domicilio)[\s,.]+)+/;
+// "ahí mismo donde la otra vez", "al mismo lugar que ayer": habla de la dirección de antes
+const SAME_HINT_RE = /\b(?:mism[ao]s?|(?:de|donde|como) siempre|(?:la|el) de siempre|(?:la|de la|que la) otra vez|(?:del|el) otro dia|la vez pasada|igual que (?:la|el|ayer|antes|siempre))\b/;
+// "no es la misma", "la misma no", "ya no vivo ahí": la dirección de antes ya no vale
+const NOT_SAME_RE = /\b(?:no (?:es|seria|sera|va a ser)|ya no|mism[ao]s? no|otr[ao]s?(?! (?:vez|dia))|diferente|distint[ao]|me (?:cambie|mude)|nos (?:cambiamos|mudamos))\b/;
+// "es otra dirección", "no, es otra", "ya no vivo ahí": va a otra dirección pero no dice cuál
+const ADDR_OTHER_RE = /^(?:no[ ,]+)?(?:(?:es|seria|sera|ahora es)[ ,]+)?(?:(?:a|en|para) )?(?:la |el |un |una )?otr[ao](?: (?:direccion|direcion|ubicacion|domicilio|lugar|lado|parte|casa))?[\s.,]*$|\botr[ao] (?:direccion|direcion|ubicacion|domicilio)\b|\bno es (?:la|el|en la|en el|a la|al) mism[ao]\b|\bmism[ao]s? no\b|\bya no (?:vivo|estoy|es|seria) (?:ahi|alli|alla|aqui|(?:en |a )?(?:la|el) mism[ao])\b|\b(?:me (?:cambie|mude)|nos (?:cambiamos|mudamos)|me equivoque)\b|\b(?:ahi|alla|esa|ese) (?:ya )?no(?: es)?(?=\s*$|\s*[,.!])|\bno (?:es )?(?:ahi|alla|esa|ese)(?=\s*$|\s*[,.!])/;
+// Dirección de una ubicación sin nombre (WhatsApp solo manda las coordenadas)
+const PIN_ADDRESS = 'Ubicación enviada por WhatsApp (pin)';
+// Aviso en la tarjeta del pedido (Control de envíos) mientras el cliente manda la dirección nueva
+const ADDRESS_CHANGE_NOTICE = 'El cliente avisó que la dirección es otra. Antes de poner el envío, revise cuál mandó.';
+// "es todo, calle 5 de mayo 123": el cierre no es parte de la dirección ("No tengo número…" sí lo es: el "no" se queda)
+const ADDRESS_NOISE_LEAD_RE = /^\s*(?:(?:es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|nada\s+m[aá]s|ya\s+es\s+todo|s[oó]lo\s+eso|(?:muchas\s+)?gracias|listo|ok(?:ey)?|s[ií]|claro)\s*[,.;:!-]+\s*)+/i;
 
 // ── Cambios dentro de un combo ("en vez de aros, papas M": se cobra la diferencia) ──
 // "del combo", "en mi combo": se habla de lo que trae el combo, no de un producto aparte
@@ -184,6 +239,16 @@ function cleanName(text) {
   if (!t || t.length < 2 || t.length > 40) return null;
   if (t.split(' ').length > 5) return null;
   return t.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+}
+
+/** Coordenadas que sirven ({ lat, lng } con números reales) o null. */
+function validCoords(c) {
+  if (!c || c.lat == null || c.lng == null) return null;
+  const lat = Number(c.lat);
+  const lng = Number(c.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) return null;
+  return { lat, lng };
 }
 
 function mxDateParts(d = new Date()) {
@@ -1364,6 +1429,7 @@ class OrderBot {
     const pending = st.state === 'ask_option' ? (st.cart[st.asking?.idx] || null) : null;
     let stateText = 'se le pidió que diga qué quiere pedir';
     if (st.state === 'more') stateText = 'ya tiene productos anotados; se le preguntó si desea agregar algo más';
+    else if (st.state === 'ask_address') stateText = 'ya terminó de pedir y se le pidió su ubicación o dirección para el envío; todavía no la da. Si pregunta algo, contéstele en una frase, sin preguntarle qué se le antoja: el sistema le vuelve a pedir la dirección';
     else if (pending) {
       const q = this._questionFor(pending, st.asking.what, st).replace(/[*🍟]/g, '');
       stateText = `falta un dato de "${this._lineName(pending)}", que ya está anotado. PREGUNTA PENDIENTE: ${q}`;
@@ -1477,7 +1543,8 @@ class OrderBot {
     if (out.respuesta) {
       st.fails = 0;
       // Sigue faltando el dato: se le vuelve a preguntar después de contestarle
-      const again = stillPending ? `\n${this._questionFor(pending, st.asking.what, st)}` : '';
+      const again = stillPending ? `\n${this._questionFor(pending, st.asking.what, st)}`
+        : (st.state === 'ask_address' ? '\n¿Me comparte su ubicación 📍 o su dirección?' : '');
       await this._say(chat, out.respuesta + again);
       return true;
     }
@@ -1667,9 +1734,17 @@ class OrderBot {
 
     const now = Date.now();
     const st = chat.pedidoBot || (chat.pedidoBot = { state: 'idle' });
+    const loc = m?.message?.locationMessage || m?.message?.liveLocationMessage || null;
+    const pin = this._pinFrom(loc);
 
     // Si alguien del negocio tomó el chat a mano, el bot no se mete (tampoco fuera de horario)
-    if (st.humanUntil && now < st.humanUntil) return true;
+    if (st.humanUntil && now < st.humanUntil) {
+      // …pero la ubicación que mande el cliente sí se guarda en su pedido, sin contestarle
+      if (pin && this._hasLiveOrder(st, now)) {
+        try { await this._onLatePin(chat, st, pin); } catch (e) { console.warn('[WA bot] Ubicación:', e.message); }
+      }
+      return true;
+    }
 
     // Fuera de horario: avisa el horario y manda el menú, pero NO levanta pedidos.
     // Los pedidos que ya estaban en curso siguen su flujo.
@@ -1700,7 +1775,6 @@ class OrderBot {
     if (['awaiting_shipping', 'confirm_order', 'ask_payment', 'ask_cash', 'await_receipt'].includes(st.state) && age > WAITING_EXPIRE_MS) this._reset(st);
     if (st.state === 'done' && age > DONE_QUIET_MS) this._reset(st);
 
-    const loc = m?.message?.locationMessage || m?.message?.liveLocationMessage || null;
     // Fotos y documentos: solo interesa el comprobante de la transferencia; lo demás lo ve una persona
     const mo = m?.message || {};
     const media = mo.imageMessage || mo.documentMessage || null;
@@ -1726,6 +1800,25 @@ class OrderBot {
     if (!t && !loc) return true; // stickers, audios… los ve Joel
 
     try {
+      // Ubicación mientras todavía está pidiendo: se guarda y se usa al cerrar el pedido
+      if (loc && this._isEarlyForPin(st)) {
+        await this._onEarlyPin(chat, st, pin);
+        return this._touch(st);
+      }
+
+      // Ubicación con el pedido ya creado: se agrega al pedido ("Ver ubicación" abre el punto exacto)
+      if (pin && this._hasLiveOrder(st, now)) {
+        const waiting = st.state === 'awaiting_shipping';
+        const closed = waiting || st.state === 'done'; // en los demás pasos, después se repite la pregunta pendiente
+        // Si el total ya se mandó, el negocio revisa que el envío siga siendo el correcto
+        const saved = await this._onLatePin(chat, st, pin, waiting ? '' : 'El cliente mandó su ubicación después del total. Revise que el envío sea el correcto.');
+        if (saved === 'saved') {
+          if (waiting) st.lastReminderAt = now;
+          await this._say(chat, waiting ? 'Ubicación recibida 📍 En un momento le mando el total.' : (closed ? 'Ubicación recibida 📍 Ya quedó en su pedido 🙌' : 'Ubicación recibida 📍'));
+        }
+        if (saved && closed) return true; // sin tocar updatedAt: el pedido caduca a su hora
+      }
+
       // Pedir a una persona
       if ((HUMAN_RE.test(t) || HUMAN_RE.test(parser.normalize(text))) && !['awaiting_shipping', 'done'].includes(st.state)) {
         await this._handOff(chat, st, 'Claro 🙌 En un momento le atiende una persona.');
@@ -1758,13 +1851,26 @@ class OrderBot {
         case 'ask_name': await this._onName(chat, st, text); break;
         case 'ordering': await this._onOrdering(chat, st, text, t); break;
         case 'ask_option': await this._onOption(chat, st, text, t); break;
-        case 'more': await this._onMore(chat, st, text, t); break;
+        case 'more':
+          // Una ubicación en "¿algo más?" quiere decir que ya es todo
+          if (loc) { st.fails = 0; st.state = 'ask_address'; await this._onAddress(chat, st, text, loc); }
+          else await this._onMore(chat, st, text, t);
+          break;
         case 'ask_address': await this._onAddress(chat, st, text, loc); break;
         case 'confirm_order': await this._onConfirm(chat, st, text, t); break;
         case 'ask_payment': await this._onPayment(chat, st, text, t); break;
         case 'ask_cash': await this._onCash(chat, st, text, t); break;
         case 'await_receipt': await this._onAwaitReceipt(chat, st, text, t); break;
         case 'awaiting_shipping':
+          // "no, es otra dirección", "ya no vivo ahí": la que mande ahora reemplaza a la anterior
+          if (st.orderId && !loc && this._wantsOtherAddress(text)) {
+            st.addressChange = true;
+            st.lastReminderAt = now;
+            this.wa._scheduleChatsSave();
+            await this._say(chat, 'Claro 🙌 ¿Me comparte la nueva ubicación 📍 o me escribe la dirección (calle, número y colonia)?');
+            await this._orderNotice(st, ADDRESS_CHANGE_NOTICE); // que no se ponga el envío con la dirección anterior
+            return true;
+          }
           // El pedido ya está en Control de envíos: un cambio lo ajusta una persona
           if (!st.changeAskedAt && (EDIT_HINT_RE.test(t) || parser.parseOrderText(this.menu, text).length)) {
             st.changeAskedAt = now;
@@ -1773,6 +1879,8 @@ class OrderBot {
             await this._say(chat, 'Con gusto 🙌 Su pedido ya está en cocina; en un momento una persona le confirma el cambio.');
             return this._touch(st);
           }
+          // "casa azul con portón negro", "entre Hidalgo y Juárez": una referencia más para el repartidor
+          if (st.orderId && !loc && await this._onAddressDetail(chat, st, text)) return true;
           if (!st.lastReminderAt || now - st.lastReminderAt > REMINDER_COOLDOWN_MS) {
             st.lastReminderAt = now;
             await this._say(chat, 'Ya tenemos su pedido 🙌 En un momento le mando el total.');
@@ -1843,6 +1951,7 @@ class OrderBot {
 
   _reset(st) {
     const keep = { name: st.name, registered: st.registered, address: st.address };
+    if (st.address && st.coords) keep.coords = st.coords; // el pin de esa dirección, para "la misma"
     for (const k of Object.keys(st)) delete st[k];
     Object.assign(st, keep, { state: 'idle', cart: [] });
   }
@@ -1850,7 +1959,11 @@ class OrderBot {
   async _lookupName(phone10) {
     try {
       const manual = await store.getDoc(`manual_customers/p_${encodeURIComponent(phone10)}`);
-      if (manual && manual.name) return { name: manual.name, address: manual.address || '' };
+      if (manual && manual.name) {
+        // El pin guardado solo vale para la dirección con la que se guardó (la dirección se puede editar en la web)
+        const coords = manual.waPin && manual.waPin.address === manual.address ? validCoords(manual.waPin) : null;
+        return { name: manual.name, address: manual.address || '', coords };
+      }
       const uniq = await store.getDoc(`unique_phones/${encodeURIComponent(phone10)}`);
       if (uniq && uniq.uid) {
         const cli = await store.getDoc(`clientes/${uniq.uid}`);
@@ -1876,8 +1989,11 @@ class OrderBot {
         origen: existing?.origen || 'whatsapp',
         updatedAt: now,
       };
-      if (st.address) data.address = st.address;
-      else if (!existing) data.address = '';
+      if (st.address) {
+        data.address = st.address;
+        // El pin de esa dirección, para que "la misma" vuelva a abrir el punto exacto en Control de envíos
+        data.waPin = st.coords ? { address: st.address, lat: st.coords.lat, lng: st.coords.lng } : null;
+      } else if (!existing) data.address = '';
       if (!existing) data.createdAt = now;
       await store.mergeDoc(`manual_customers/${id}`, data);
       st.registered = true;
@@ -1901,7 +2017,7 @@ class OrderBot {
 
     if (!st.name && !st.skipLookup) {
       const found = await this._lookupName(phone10FromJid(chat.jid));
-      if (found) { st.name = found.name; st.clienteId = found.clienteId; if (found.address && !st.address) st.address = found.address; st.registered = true; }
+      if (found) { st.name = found.name; st.clienteId = found.clienteId; if (found.address && !st.address) { st.address = found.address; st.coords = found.coords || null; } st.registered = true; }
     }
 
     if (!st.name) {
@@ -2580,43 +2696,272 @@ class OrderBot {
       return;
     }
     if (NO_RE.test(t) || esTodo) {
+      st.fails = 0;
       st.state = 'ask_address';
-      const known = st.address ? `\nO escriba *misma* si es en ${st.address}` : '';
-      await this._say(chat, `Perfecto 👍 ¿Me comparte su ubicación 📍 o su dirección con una referencia?${known}`);
+      // "es todo, mi dirección es Zaragoza 215" / "no, ¿cuánto es de envío?": ya viene la dirección o una pregunta
+      if (await this._afterClosing(chat, st, text)) return;
+      // Ya mandó su ubicación mientras pedía: no se le vuelve a pedir
+      if (st.earlyLoc) return this._takeAddress(chat, st, st.earlyLoc.address, st.earlyLoc.coords, { fromPin: true, note: 'Se lo enviamos a la ubicación 📍 que nos compartió.' });
+      await this._say(chat, `Perfecto 👍 ¿Me comparte su ubicación 📍 o su dirección con una referencia?${this._knownHint(st)}`);
       return;
     }
     if (YES_RE.test(t)) {
       await this._say(chat, '¿Qué más le agrego? 😊');
       return;
     }
+    // Mandó la dirección sin que se la pidieran ("calle 5 de mayo 123 col centro"): es todo
+    if (this._isClearAddress(t, true)) {
+      st.fails = 0;
+      st.state = 'ask_address';
+      return this._takeAddress(chat, st, String(text || '').replace(/\s+/g, ' ').trim().slice(0, 300), null);
+    }
     if (await this._tryAI(chat, st, text)) return;
     return this._notUnderstood(chat, st, 'Perdón, no le entendí 😅 Dígame qué más le agrego, o *no* si es todo.');
   }
 
-  async _onAddress(chat, st, text, loc) {
-    let address = '';
-    let coords = null;
-    if (loc && typeof loc.degreesLatitude === 'number') {
-      coords = { lat: loc.degreesLatitude, lng: loc.degreesLongitude };
-      address = [loc.name, loc.address].filter(Boolean).join(', ') || 'Ubicación enviada por WhatsApp (pin)';
-    } else {
-      const t = parser.normalize(text);
-      if (st.address && /^(misma|la misma|igual|la de siempre|misma direccion)\b/.test(t)) {
-        address = st.address;
-      } else if (!ADDRESS_WORD_RE.test(t) && this._looksLikeOrderEdit(st, text, t)) {
-        // "ah, y una coca" / "quita los aros": sigue cambiando el pedido
-        st.state = 'more';
-        return this._onMore(chat, st, text, parser.fixTypos(this.menu, t));
-      } else {
-        address = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-        if (address.length < 8 || !/[a-zA-ZáéíóúñÁÉÍÓÚÑ]/.test(address)) {
-          await this._say(chat, '¿Me comparte su ubicación 📍 o me escribe la dirección completa (calle, número y colonia)? 🙏');
-          return;
-        }
-      }
+  /**
+   * ¿El texto (ya normalizado) es claramente una dirección? Número + calle/colonia/lugar, "mi dirección es…",
+   * o varios lugares. `strict` cuando no se le ha pedido la dirección (en "¿algo más?").
+   */
+  _isClearAddress(t, strict = false) {
+    if (t.length < 10) return false;
+    const hasDigit = /\d/.test(t);
+    const places = new Set(t.match(ADDR_PLACE_RE) || []).size;
+    const lead = ADDR_LEAD_RE.test(t);
+    if ((hasDigit && places >= 1) || (lead && (hasDigit || places >= 1))) return true;
+    return places >= (strict ? 3 : 2);
+  }
+
+  /**
+   * Lo que viene después de cerrar el pedido en el mismo mensaje:
+   *   "es todo, calle 5 de mayo 123 col centro" → toma la dirección
+   *   "no, la misma dirección"                  → la que ya tenemos guardada
+   *   "es todo, ¿cuánto es de envío?"           → lo contesta y se queda esperando la dirección
+   * @returns {Promise<boolean>} true si ya contestó
+   */
+  async _afterClosing(chat, st, text) {
+    const whole = String(text || '').replace(/\s+/g, ' ').trim();
+    const rest = whole.replace(CLOSING_LEAD_RE, '').trim();
+    if (!rest || rest.length === whole.length) return false;
+    const t = parser.normalize(rest);
+    if (this._saysSameAddress(rest, true)) {
+      if (this._savedAddress(st)) await this._takeSaved(chat, st);
+      else if (st.earlyLoc) return false; // no hay guardada, pero ya mandó su ubicación: se usa esa
+      else await this._answerAtAddress(chat, st, 'misma');
+      return true;
+    }
+    const intent = this._addressIntent(rest, t);
+    if (!intent && this._isClearAddress(t)) { await this._takeAddress(chat, st, rest.slice(0, 300), null); return true; }
+    if (st.earlyLoc) return false; // ya mandó su ubicación: el pedido se cierra con ella
+    if (intent && !['cortesia', 'pregunta', 'espera'].includes(intent)) { await this._answerAtAddress(chat, st, intent); return true; }
+    return false;
+  }
+
+  /** Ubicación de WhatsApp → { address, coords }; null si no trae coordenadas que sirvan. */
+  _pinFrom(loc) {
+    if (!loc) return null;
+    const coords = validCoords({ lat: loc.degreesLatitude, lng: loc.degreesLongitude });
+    if (!coords) return null;
+    const address = [loc.name, loc.address].filter(Boolean).join(', ').replace(/\s+/g, ' ').trim().slice(0, 300) || PIN_ADDRESS;
+    return { address, coords };
+  }
+
+  /** Dirección guardada que sirve para "la misma" (una ubicación sin sus coordenadas no le dice nada al repartidor). */
+  _savedAddress(st) {
+    if (!st.address || (st.address === PIN_ADDRESS && !st.coords)) return null;
+    return st.address;
+  }
+
+  /**
+   * ¿Dice que va a la dirección de antes, sin traer otra? "la misma", "ok, a la de siempre", "ahí mismo donde la otra vez".
+   * No cuenta si trae números o una dirección clara ("la misma calle pero número 50") ni si habla de productos.
+   */
+  _saysSameAddress(text, strict = false) {
+    const t = parser.normalize(String(text || '').replace(/[^\p{L}\p{N}\s#/.,-]/gu, ' ')).replace(/\s+/g, ' ').trim();
+    if (!t || t.length > 80 || /\d/.test(t) || NOT_SAME_RE.test(t) || this._isClearAddress(t)) return false;
+    const core = t.replace(SAME_LEAD_RE, '').trim();
+    if (!SAME_ADDRESS_RE.test(core) && (strict || (!SAME_PREFIX_RE.test(core) && !SAME_HINT_RE.test(core)))) return false;
+    return parser.parseOrderText(this.menu, text).length === 0;
+  }
+
+  /** Con el pedido ya creado: "no, es otra dirección", "esa no", "me equivoqué" (sin hablar de productos). */
+  _wantsOtherAddress(text) {
+    return this._addressIntent(text, parser.normalize(text)) === 'otra' && parser.parseOrderText(this.menu, text).length === 0;
+  }
+
+  /** "O escriba *misma* si es en …", cuando hay una dirección guardada que sirve. */
+  _knownHint(st) {
+    const saved = this._savedAddress(st);
+    if (!saved) return '';
+    return `\nO escriba *misma* si es ${saved === PIN_ADDRESS ? 'la ubicación 📍 de su pedido anterior' : `en ${saved}`}`;
+  }
+
+  /** "La misma": el pedido va a la dirección guardada, y se le dice cuál para que la vea. */
+  _takeSaved(chat, st) {
+    const saved = this._savedAddress(st);
+    const where = saved === PIN_ADDRESS ? 'la ubicación 📍 de su pedido anterior' : `*${saved.length > 90 ? `${saved.slice(0, 90)}…` : saved}*`;
+    return this._takeAddress(chat, st, saved, st.coords || null, { note: `Se lo enviamos a ${where}.` });
+  }
+
+  /** ¿Todavía está pidiendo? (una ubicación aquí llega antes de tiempo) */
+  _isEarlyForPin(st) {
+    return ['idle', 'ask_name', 'ordering', 'ask_option'].includes(st.state) || (st.state === 'more' && !(st.cart || []).length);
+  }
+
+  /** Ubicación mientras todavía está pidiendo: se guarda para no pedírsela otra vez al cerrar el pedido. */
+  async _onEarlyPin(chat, st, pin) {
+    if (pin) st.earlyLoc = { address: pin.address, coords: pin.coords };
+    const ack = pin ? 'Ubicación recibida 📍' : '';
+    if (st.state === 'idle') return this._start(chat, st, '');
+    if (st.state === 'ask_name') {
+      await this._say(chat, `${ack} ¿Me regala su nombre, por favor? 😊`.trim());
+      return;
+    }
+    if (st.state === 'ask_option' && st.cart[st.asking?.idx]) {
+      await this._say(chat, `${ack}\n${this._questionFor(st.cart[st.asking.idx], st.asking.what, st)}`.trim());
+      return;
+    }
+    await this._say(chat, `${ack} ¿Qué se le antoja? 😋`.trim());
+  }
+
+  /** ¿Hay en este chat un pedido ya creado y vigente? (los mismos plazos con los que caduca la conversación) */
+  _hasLiveOrder(st, now) {
+    if (!st.orderId || !ORDER_PLACED_STATES.includes(st.state)) return false;
+    return now - (st.updatedAt || 0) <= (st.state === 'done' ? DONE_QUIET_MS : WAITING_EXPIRE_MS);
+  }
+
+  /** Aviso para el negocio en la tarjeta del pedido. No pisa otro aviso ni vuelve a crear un pedido que ya no está. */
+  async _orderNotice(st, text) {
+    try {
+      const order = await store.getDoc(`orders/${st.orderId}`);
+      if (order && !order.waNeedsHuman) await store.mergeDoc(`orders/${st.orderId}`, { waNeedsHuman: text });
+    } catch (e) { console.warn('[WA bot] Aviso en el pedido:', e.message); }
+  }
+
+  /**
+   * Pone en el pedido la dirección y la ubicación, solo si el pedido sigue en Control de envíos:
+   * uno ya entregado se archivó, y escribirle lo volvería a crear vacío.
+   * @param {string} [notice] aviso para el negocio en la tarjeta del pedido (no pisa uno que ya esté)
+   * @param {boolean} [changed] es la dirección nueva que el cliente avisó que mandaría
+   * @returns {Promise<boolean>} true si se guardó
+   */
+  async _saveOrderAddress(chat, st, address, coords, notice = '', changed = false) {
+    try {
+      const order = await store.getDoc(`orders/${st.orderId}`);
+      if (!order || ['delivered', 'canceled', 'cancelled', 'cancelado'].includes(String(order.status || '').toLowerCase())) return false;
+      const customer = order.customer && typeof order.customer === 'object' ? order.customer : {};
+      const data = { customer: { ...customer, address, coordinates: coords || null } };
+      // Llegó la dirección nueva: el aviso de esperarla ya cumplió. Cualquier otro aviso que esté puesto no se pisa
+      if (changed && order.waNeedsHuman === ADDRESS_CHANGE_NOTICE) data.waNeedsHuman = notice;
+      else if (notice && !order.waNeedsHuman) data.waNeedsHuman = notice;
+      await store.mergeDoc(`orders/${st.orderId}`, data);
+    } catch (e) {
+      console.warn('[WA bot] Guardar dirección:', e.message);
+      return false;
     }
     st.address = address;
-    st.coords = coords;
+    st.coords = coords || null;
+    this.wa._scheduleChatsSave();
+    this._registerClient(chat, st); // sin esperar
+    return true;
+  }
+
+  /**
+   * Ubicación que llega con el pedido ya creado: se agrega al pedido y al cliente.
+   * La dirección escrita se queda; si lo que había era otra ubicación (o avisó que es otra), se cambia por esta.
+   * @returns {Promise<'saved'|'same'|false>} 'same' si es la ubicación que ya estaba; false si no se pudo guardar
+   */
+  async _onLatePin(chat, st, pin, notice = '') {
+    const changed = !!st.addressChange; // avisó que es otra dirección: esta la reemplaza
+    const c = st.coords;
+    if (!changed && c && c.lat === pin.coords.lat && c.lng === pin.coords.lng) return 'same';
+    const replace = changed || !st.address || st.address === PIN_ADDRESS || st.address === st.pinLabel;
+    if (!(await this._saveOrderAddress(chat, st, replace ? pin.address : st.address, pin.coords, notice, changed))) return false;
+    if (replace) st.pinLabel = pin.address;
+    delete st.addressChange;
+    return 'saved';
+  }
+
+  /**
+   * Con el pedido ya creado (falta el envío): una referencia o más datos de la dirección
+   * ("casa azul con portón negro", "entre Hidalgo y Juárez") se agregan al pedido y al cliente.
+   * @returns {Promise<boolean>} true si el mensaje era de la dirección y quedó guardado
+   */
+  async _onAddressDetail(chat, st, text) {
+    let detail = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    const sinCierre = detail.replace(ADDRESS_NOISE_LEAD_RE, '').trim(); // "es todo, calle 5 de mayo 123"
+    if (sinCierre.length >= 8) detail = sinCierre;
+    const t = parser.normalize(detail);
+    if (detail.length < 5 || this._addressIntent(detail, t)) return false;
+    const places = new Set(t.match(ADDR_PLACE_RE) || []).size;
+    const pending = !!st.addressChange && detail.length >= 8;
+    // Avisó que es otra dirección: lo que parece una dirección reemplaza a la anterior…
+    const change = pending && (places > 0 || /\d/.test(t) || ADDR_LEAD_RE.test(t));
+    // …y lo que no lo parece ("petrolera por el dif", "ah no, sí es esa") solo se agrega, para que lo vea el negocio
+    const vague = pending && !change;
+    if (!pending && !places && !this._isClearAddress(t)) return false;
+    // Lo escrito se queda; si solo había una ubicación sin nombre, la referencia pasa a ser la dirección
+    const current = change || !st.address || (st.address === PIN_ADDRESS && !vague) ? '' : st.address;
+    if (current && current.toLowerCase().includes(detail.toLowerCase())) return true; // ya estaba anotado
+    const address = (current ? `${current} · ${detail}` : detail).slice(0, 300);
+    if (!(await this._saveOrderAddress(chat, st, address, change ? null : st.coords, '', change))) return false;
+    delete st.pinLabel;
+    if (change) delete st.addressChange;
+    const now = Date.now();
+    st.lastReminderAt = now;
+    if (change || !st.detailAckAt || now - st.detailAckAt > MIN) {
+      st.detailAckAt = now;
+      await this._say(chat, change ? 'Listo 📍 Ya cambié la dirección. En un momento le mando el total.' : 'Anotado 📍 En un momento le mando el total.');
+    }
+    return true;
+  }
+
+  async _onAddress(chat, st, text, loc) {
+    const pin = this._pinFrom(loc);
+    if (pin) return this._takeAddress(chat, st, pin.address, pin.coords, { fromPin: true });
+    if (loc) return this._answerAtAddress(chat, st, 'reenviar'); // llegó sin coordenadas
+    const t = parser.normalize(text);
+    const hasDigit = /\d/.test(t);
+    // "la misma", "a la de siempre": la dirección que ya tenemos guardada
+    if (this._saysSameAddress(text)) return this._savedAddress(st) ? this._takeSaved(chat, st) : this._answerAtAddress(chat, st, 'misma');
+    const editable = !ADDRESS_WORD_RE.test(t);
+    const toMore = () => { st.state = 'more'; return this._onMore(chat, st, text, parser.fixTypos(this.menu, t)); };
+    if (editable) {
+      // Pregunta del menú a media dirección ("¿la premium trae tocino?"): se contesta como en "¿algo más?"
+      st.state = 'more';
+      st.lastAsked = null;
+      const answered = await this._maybeAnswer(chat, st, text, parser.fixTypos(this.menu, t));
+      if (answered && ((st.lastAsked && st.lastAsked.length) || st.changeAsked)) return; // "¿Se lo anoto?": sigue en "¿algo más?"
+      st.state = 'ask_address';
+      if (answered) { await this._say(chat, '¿Me comparte su ubicación 📍 o su dirección?'); return; }
+      // "ah, y una coca" / "quita los aros" / "sin cebolla": sigue cambiando el pedido
+      if (this._looksLikeOrderEdit(st, text, t)) return toMore();
+    }
+    // "¿cuánto es de envío?", "ahorita se la mando", "ok gracias": no es la dirección
+    const intent = this._addressIntent(text, t);
+    if (intent === 'pregunta' && await this._tryAI(chat, st, text)) return;
+    if (intent) return this._answerAtAddress(chat, st, intent);
+    if (editable && EDIT_HINT_RE.test(t) && !hasDigit && t.length < 40) return toMore();
+    let address = String(text || '').replace(/\s+/g, ' ').trim();
+    const sinCierre = address.replace(ADDRESS_NOISE_LEAD_RE, '').trim(); // "es todo, calle 5 de mayo 123"
+    if (sinCierre.length >= 8) address = sinCierre;
+    address = address.slice(0, 300);
+    if (address.length < 8 || !/[a-zA-ZáéíóúñÁÉÍÓÚÑ]/.test(address)) {
+      await this._say(chat, ASK_ADDRESS_AGAIN);
+      return;
+    }
+    return this._takeAddress(chat, st, address, null);
+  }
+
+  /** Ya se tiene la dirección (o el pin): crea el pedido en Control de envíos y avisa que falta el envío. */
+  async _takeAddress(chat, st, address, coords, { fromPin = false, note = '' } = {}) {
+    // Dirección escrita + una ubicación que mandó mientras pedía: la ubicación le pone el punto exacto
+    if (!coords && st.earlyLoc) coords = st.earlyLoc.coords;
+    delete st.earlyLoc;
+    st.address = address;
+    st.coords = coords || null;
+    if (fromPin) st.pinLabel = address; else delete st.pinLabel; // el texto salió del pin: si manda otro, se cambia
+    st.fails = 0;
 
     let orderId = null;
     try {
@@ -2626,7 +2971,7 @@ class OrderBot {
     }
     this._registerClient(chat, st);
     const first = (st.name || '').split(' ')[0];
-    await this._say(chat, `¡Gracias${first ? ', ' + first : ''}! 🙌 En un momento le mando el total con envío 🛵`);
+    await this._say(chat, `¡Gracias${first ? ', ' + first : ''}! 🙌 ${note ? `${note} ` : ''}En un momento le mando el total con envío 🛵`);
     st.state = 'awaiting_shipping';
     st.orderId = orderId;
     st.lastReminderAt = Date.now();
@@ -2643,7 +2988,73 @@ class OrderBot {
     if (this._wantsCancelAll(t)) return true;
     const plan = this._readEdits(st, text);
     if (plan.adds.length || plan.removes.length || plan.sets.length || plan.declined.length || plan.comboChanges.length) return true;
-    return EDIT_HINT_RE.test(t) && !/\d/.test(t) && t.length < 40;
+    // "la premium sin cebolla", "sin cebolla porfa" (no "sin timbre" ni "sin pavimentar": eso es de la dirección)
+    return plan.notes.length > 0 || plan.loose.some(n => edits.KITCHEN_NOTE_RE.test(n));
+  }
+
+  /**
+   * En el paso de la dirección: ¿qué quiso decir si NO es la dirección?
+   * Devuelve null cuando el mensaje se toma como dirección (lo normal).
+   * Una dirección clara (número + calle/colonia, o dos lugares) gana aunque venga con una pregunta.
+   */
+  _addressIntent(text, t) {
+    // Sin emojis ni signos: "ok gracias 👍" son solo cortesías
+    t = String(t || '').replace(/[^\p{L}\p{N}\s#/.,-]/gu, ' ').replace(/\s+/g, ' ').trim();
+    const hasDigit = /\d/.test(t);
+    if (!hasDigit && ADDR_PICKUP_Q_RE.test(t)) return 'recoger';
+    const places = new Set(t.match(ADDR_PLACE_RE) || []).size;
+    if ((hasDigit && places >= 1) || places >= 2) return null;
+    if (!hasDigit && ADDR_OTHER_RE.test(t)) return 'otra';
+    if (!t.replace(ADDR_COURTESY_RE, ' ').replace(/[\s,.-]+/g, '')) return 'cortesia';
+    if (ADDR_HOW_RE.test(t)) return 'como';
+    if (!hasDigit && ADDR_SENT_RE.test(t)) return 'reenviar';
+    if (!hasDigit && ADDR_PICKUP_RE.test(t)) return 'recoger';
+    // "ahorita le paso la dirección: Hidalgo 45" ya trae la dirección: no es espera
+    if (!hasDigit && (ADDR_WAIT_RE.test(t) || (!places && ADDR_PROMISE_RE.test(t)))) return 'espera';
+    if (ADDR_CONFUSED_RE.test(t)) return 'confuso';
+    if (ADDR_FEE_RE.test(t)) return 'envio';
+    if (ADDR_TIME_RE.test(t)) return 'tiempo';
+    if (ADDR_TOTAL_RE.test(t)) return 'total';
+    if (ADDR_PAY_RE.test(t)) return 'pago';
+    if (ADDR_COVER_RE.test(t)) return 'cobertura';
+    if (ADDR_SCHEDULE_RE.test(t)) return 'horario';
+    if (!hasDigit && !places && (/\?/.test(String(text || '')) || ADDR_QUESTION_RE.test(t))) return 'pregunta';
+    return null;
+  }
+
+  /** Contesta lo que preguntó en vez de dar la dirección y se queda esperándola (no crea el pedido). */
+  async _answerAtAddress(chat, st, intent) {
+    const ask = '¿Me comparte su ubicación 📍 o su dirección?';
+    let reply = null;
+    switch (intent) {
+      case 'misma': reply = 'Aún no tengo guardada su dirección 🙏 ¿Me comparte su ubicación 📍 o me la escribe (calle, número y colonia)?'; break;
+      case 'otra': reply = 'Claro 🙌 ¿Me comparte la nueva ubicación 📍 o me escribe la dirección (calle, número y colonia)?'; break;
+      case 'recoger': reply = `Por ahora solo tenemos *servicio a domicilio* 🛵 ${ask}`; break;
+      case 'confuso': reply = 'Es la dirección donde le entregamos su pedido 🛵 Escríbame calle, número y colonia, o comparta su ubicación 📍 (clip 📎 y luego *Ubicación*).'; break;
+      case 'reenviar': reply = 'Aún no me llega 🙏 ¿Me la comparte otra vez, o me escribe su dirección (calle, número y colonia)?'; break;
+      case 'como': reply = 'Toque el clip 📎 (o el *+*), elija *Ubicación* y luego *Enviar mi ubicación actual* 📍\nO escríbame su calle, número y colonia 🙏'; break;
+      case 'espera':
+        // Una sola vez por pedido; si vuelve a decir "ahorita", se le sigue esperando sin repetir
+        if (st.addressWaitAt) return;
+        st.addressWaitAt = Date.now();
+        reply = 'Claro, aquí le espero 🙌';
+        break;
+      case 'pago': reply = `Puede pagar en *efectivo* (le llevamos cambio) o por *transferencia* 👍 Eso lo vemos al confirmar su pedido.\n${ask}`; break;
+      case 'envio': reply = 'El envío depende de su zona 🛵 Con su ubicación 📍 o dirección le confirmo el costo.'; break;
+      case 'tiempo': reply = `Llega en *${this.menu.tiempoEntrega || '45 min'}* aprox. ya confirmado su pedido 🛵\n${ask}`; break;
+      case 'total': {
+        const subtotal = this._priced(st).reduce((s, l) => s + l.price, 0);
+        reply = `Su pedido va en *${fmt(subtotal)}* sin envío 🧾 Con su ubicación 📍 o dirección le confirmo el total.`;
+        break;
+      }
+      case 'cobertura': reply = 'Con su ubicación 📍 o dirección le confirmo si llegamos a su zona y cuánto es el envío 🛵'; break;
+      case 'horario': reply = `🕐 ${SCHEDULE_TEXT}.\n${ask}`; break;
+      default:
+        // Cortesías ("ok gracias") u otra pregunta: se le vuelve a pedir; a la tercera lo atiende una persona
+        return this._notUnderstood(chat, st, intent === 'cortesia' ? ASK_ADDRESS_AGAIN + this._knownHint(st)
+          : 'Para enviarle su pedido necesito su ubicación 📍 o su dirección completa (calle, número y colonia) 🙏');
+    }
+    await this._say(chat, reply);
   }
 
   /** Notas generales del pedido para la cocina, con la indicación del cliente si dejó alguna. */
@@ -2794,8 +3205,10 @@ class OrderBot {
 
   async _savePayment(st, data) {
     if (!st.orderId) return;
-    try { await store.mergeDoc(`orders/${st.orderId}`, data); }
-    catch (e) { console.warn('[WA bot] Guardar pago:', e.message); }
+    try {
+      // Un pedido ya entregado se archivó (o se borró): escribirle lo volvería a crear, vacío, en Control de envíos
+      if (await store.getDoc(`orders/${st.orderId}`)) await store.mergeDoc(`orders/${st.orderId}`, data);
+    } catch (e) { console.warn('[WA bot] Guardar pago:', e.message); }
   }
 
   /** Ticket del pedido en texto: nombre, productos, dirección, envío, total y forma de pago. */
