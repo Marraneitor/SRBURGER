@@ -1178,7 +1178,7 @@
     </div>
 
     <!-- Firebase Configuration -->
-    <script src="js/sr-wa-tools.js?v=2026-12-19a"></script>
+    <script src="js/sr-wa-tools.js?v=2026-12-19b"></script>
     <script type="module" src="js/firebase-config.js"></script>
     
     <script>
@@ -2314,10 +2314,15 @@
 
         // Mostrar órdenes
         let _kdsRenderPending = false;
+        let _kdsTypingAt = 0; // última tecla (o entrada al campo) en una casilla de las comandas
+        const KDS_TYPING_PAUSE_MS = 4000;
         function displayOrders() {
-            // Si se está escribiendo (ej. costo de envío), esperar a que suelte el campo
+            // Si se está escribiendo (ej. costo de envío), no repintar a media tecla: se espera a que
+            // suelte el campo o deje de teclear unos segundos. Con el cursor solo puesto en la casilla
+            // el panel sigue al día (js/sr-wa-tools.js conserva lo escrito y regresa el cursor).
             const activeEl = document.activeElement;
-            if (activeEl && activeEl.matches && activeEl.matches('#orders-container input')) {
+            if (activeEl && activeEl.matches && activeEl.matches('#orders-container input')
+                && Date.now() - _kdsTypingAt < KDS_TYPING_PAUSE_MS) {
                 _kdsRenderPending = true;
                 return;
             }
@@ -2719,9 +2724,16 @@
             }
         }
         setInterval(tickKitchenTimers, 1000);
+        const _kdsMarkTyping = (e) => {
+            if (e.target && e.target.matches && e.target.matches('#orders-container input')) _kdsTypingAt = Date.now();
+        };
+        document.addEventListener('input', _kdsMarkTyping);
+        document.addEventListener('focusin', _kdsMarkTyping);
         document.addEventListener('focusout', () => {
             setTimeout(() => { if (_kdsRenderPending) displayOrders(); }, 150);
         });
+        // Repintado pendiente: en cuanto deje de teclear, aunque el cursor siga en la casilla
+        setInterval(() => { if (_kdsRenderPending) displayOrders(); }, 1000);
 
         // Botón de sonido: los navegadores solo dejan sonar alertas después de tocar la pantalla
         function updateSoundButton() {

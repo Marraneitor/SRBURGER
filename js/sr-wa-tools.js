@@ -1,10 +1,14 @@
 /**
  * js/sr-wa-tools.js — Herramientas de WhatsApp para Control de envíos.
  *
- * 1) Pedidos del bot de WhatsApp (source === 'whatsapp-bot'):
- *    panel con "Ver en Maps" y el costo de envío. Al pulsar "Enviar" se guarda
- *    `waShippingFee` en el pedido; el bot (servidor local) le escribe al cliente
- *    el total con envío y le pregunta si confirma; después, cómo paga.
+ * 1) Pedidos del bot de WhatsApp (source === 'whatsapp-bot'): costo de envío.
+ *    La casilla la dibuja la página junto a los botones del pedido
+ *    (renderWaShippingStrip en controldeenvios.html) con el id `wa-fee-<pedido>`.
+ *    Al pulsar "Enviar" (sendBotShipping) se guarda `waShippingFee` en el pedido;
+ *    el bot (servidor local) le escribe al cliente el total con envío y le
+ *    pregunta si confirma; después, cómo paga.
+ *    Aquí también se conserva lo que se va tecleando en la casilla cuando la
+ *    página vuelve a pintar las tarjetas.
  * 2) "Enviar ticket": dibuja un ticket con logo y lo manda por WhatsApp al cliente
  *    (servidor local). Si el servidor no está, lo comparte/descarga como imagen.
  *
@@ -38,7 +42,70 @@
     return { subtotal, fee, discount, total };
   }
 
-  // ── 1) Panel de pedidos del bot ─────────────────────────────────────────
+  // ── 1) Pedidos del bot: casilla del costo de envío ──────────────────────
+  // La página vuelve a pintar todas las tarjetas cuando cambia cualquier pedido, y con eso la
+  // casilla se crea de nuevo. Para que no se borre la cifra a medio escribir, se guarda lo que
+  // se va tecleando en cualquier casilla `#wa-fee-<pedido>` y, al repintarse, se le regresa el
+  // texto y el cursor. Funciona con cualquier página que respete ese id.
+  const FEE_PREFIX = 'wa-fee-';
+  const feeDrafts = new Map(); // pedido → { text, saved }: lo tecleado y el envío guardado en ese momento
+  let feeFocusId = null;       // casilla en la que se estaba escribiendo
+
+  const isFeeInput = (el) => !!(el && el.tagName === 'INPUT' && typeof el.id === 'string' && el.id.indexOf(FEE_PREFIX) === 0);
+  const savedFee = (orderId) => { const o = findOrder(orderId); return o && o.waShippingFee != null ? Number(o.waShippingFee) : null; };
+
+  function restoreFeeInputs() {
+    // Borradores que ya no aplican: el pedido se fue, el bot ya mandó el envío o alguien guardó otro
+    feeDrafts.forEach((draft, orderId) => {
+      const o = findOrder(orderId);
+      if (!o || o.waShippingSentAt || savedFee(orderId) !== draft.saved) feeDrafts.delete(orderId);
+    });
+    document.querySelectorAll(`input[id^="${FEE_PREFIX}"]`).forEach((el) => {
+      const orderId = el.id.slice(FEE_PREFIX.length);
+      const draft = feeDrafts.get(orderId);
+      if (draft && el.value !== draft.text) el.value = draft.text;
+      if (feeFocusId === el.id && document.activeElement !== el) {
+        el.focus({ preventScroll: true });
+        if (document.activeElement === el) {
+          const v = el.value; el.value = ''; el.value = v; // deja el cursor al final
+        } else {
+          // No se pudo regresar el cursor (casilla oculta, por ejemplo): la cifra se queda a la vista
+          feeFocusId = null;
+        }
+      }
+    });
+  }
+
+  function watchFeeInputs() {
+    document.addEventListener('input', (e) => {
+      if (!isFeeInput(e.target)) return;
+      const orderId = e.target.id.slice(FEE_PREFIX.length);
+      // Vacío también cuenta: si borró la casilla para corregir, no debe reaparecer lo guardado
+      feeDrafts.set(orderId, { text: String(e.target.value || ''), saved: savedFee(orderId) });
+    }, true);
+    document.addEventListener('focusin', (e) => { feeFocusId = isFeeInput(e.target) ? e.target.id : null; }, true);
+    document.addEventListener('focusout', (e) => {
+      const el = e.target;
+      if (!isFeeInput(el)) return;
+      // Solo cuenta cuando la persona salió de la casilla. Si la casilla desapareció porque la
+      // página se repintó, se sigue considerando que estaba escribiendo ahí. Chrome avisa de la
+      // salida justo antes de quitar la casilla (todavía está en la página), así que se decide
+      // un instante después, cuando ya se sabe si la casilla sigue o no.
+      Promise.resolve().then(() => {
+        if (el.isConnected && document.activeElement !== el && feeFocusId === el.id) feeFocusId = null;
+      }).catch(() => {});
+    }, true);
+    const start = () => {
+      const target = document.getElementById('orders-container') || document.body;
+      if (!target || typeof MutationObserver === 'undefined') return;
+      new MutationObserver(restoreFeeInputs).observe(target, { childList: true, subtree: true });
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+    else start();
+  }
+  if (typeof document !== 'undefined' && document.addEventListener) watchFeeInputs();
+
+  // Panel completo del pedido (páginas que no dibujan su propia casilla)
   function renderWaBotPanel(order) {
     if (!order || order.source !== 'whatsapp-bot') return '';
     const { subtotal } = orderTotals(order);
@@ -126,6 +193,11 @@
         waShippingFee: fee,
         waShippingRequestedAt: new Date().toISOString(),
       });
+      // Ya quedó guardado: se suelta la casilla para que la página pueda repintarse
+      feeDrafts.delete(orderId);
+      if (feeFocusId === `${FEE_PREFIX}${orderId}`) feeFocusId = null;
+      const typed = document.getElementById(`${FEE_PREFIX}${orderId}`);
+      if (typed && document.activeElement === typed) typed.blur();
       notify(`Envío ${money(fee)} guardado. Total ${money(total)}. El bot avisa al cliente.`, 'success');
     } catch (e) {
       console.error('[Envío bot]', e);

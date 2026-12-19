@@ -178,10 +178,47 @@ class OrderBot {
     return (st.cart || []).filter(c => ['burger', 'hotdog'].includes(this._product(c.key)?.tipo)).reduce((n, c) => n + c.qty, 0);
   }
 
+  // ── Lo que Joel oculta en el Admin de la web no se ofrece ──────────────
+  /**
+   * Tipos de papas que hay (Gajo, Francesas). Si en la web están ocultas todas las órdenes de
+   * un tipo, ese tipo se da por agotado también como complemento y en combos.
+   * Con `size`, la combinación exacta de la orden suelta (ej. Gajo XL).
+   */
+  _papasTypes(size) {
+    const op = this.menu.opciones && this.menu.opciones.papas;
+    if (!op) return [];
+    const loose = this._product('papas');
+    const hidden = (loose && loose._ocultoPor) || {};
+    const sizes = ((loose && loose.tamanos) || []).map(t => t.nombre);
+    return Object.keys(op.valores || {}).filter(v => {
+      if (size) return !hidden[`${v} ${size}`];
+      return !(sizes.length && sizes.every(sz => hidden[`${v} ${sz}`]));
+    });
+  }
+  _tiposTexto(tipos) { return tipos.map(v => `*${v.toLowerCase()}*`).join(' o '); }
+
+  /** Tamaños que se pueden pedir de un renglón (sin los ocultos en la web). */
+  _sizesFor(line) {
+    const p = this._product(line.key);
+    let sizes = ((p && p.tamanos) || []).filter(t => !t._ocultoWeb);
+    const tipo = line.options && line.options.papas;
+    if (p && p.key === 'papas' && tipo && p._ocultoPor) sizes = sizes.filter(t => !p._ocultoPor[`${tipo} ${t.nombre}`]);
+    return sizes;
+  }
+
+  /** "*M* $65 o *XL* $130": las órdenes de papas sueltas que hay. */
+  _sueltasTexto(sep = ' o ') {
+    const loose = this._product('papas');
+    if (!loose || !parser.isAvailable(loose)) return '';
+    return this._sizesFor({ key: 'papas', options: {} }).map(t => `*${t.nombre}* ${fmt(t.precio)}`).join(sep);
+  }
+
   _papasRule() {
-    const r = this.menu.reglas || {};
-    void r;
-    return `Las hamburguesas y hotdogs no incluyen papas 🍟\nSe les agregan papas *gajo* o *francesas* con queso cheddar líquido por *+${fmt(this._price('papas_burger'))}* la porción.\nTambién hay órdenes de papas: *M* ${fmt(this._price('papas', 'M'))} y *XL* ${fmt(this._price('papas', 'XL'))}.`;
+    const base = 'Las hamburguesas y hotdogs no incluyen papas 🍟';
+    const tipos = this._papasTypes();
+    if (!tipos.length) return `${base}\nPor ahora no tenemos papas 😔`;
+    const sueltas = this._sueltasTexto(' y ');
+    return `${base}\nSe les agregan papas ${this._tiposTexto(tipos)} con queso cheddar líquido por *+${fmt(this._price('papas_burger'))}* la porción.${sueltas ? `\nTambién hay órdenes de papas: ${sueltas}.` : ''}`;
   }
 
   /** Las papas de $25 solo van con hamburguesa u hotdog, y no más de una porción por cada una. */
@@ -191,7 +228,8 @@ class OrderBot {
     if (!lines.length) return null;
     if (n === 0) {
       st.cart = st.cart.filter(c => c.key !== 'papas_burger');
-      return `Las papas de ${fmt(this._price('papas_burger'))} son complemento de hamburguesa u hotdog 🍟 Sueltas tenemos *M* ${fmt(this._price('papas', 'M'))} o *XL* ${fmt(this._price('papas', 'XL'))}.`;
+      const sueltas = this._sueltasTexto();
+      return `Las papas de ${fmt(this._price('papas_burger'))} son complemento de hamburguesa u hotdog 🍟${sueltas ? ` Sueltas tenemos ${sueltas}.` : ''}`;
     }
     let total = lines.reduce((a, c) => a + c.qty, 0);
     for (let i = lines.length - 1; i >= 0 && total > n; i--) {
@@ -203,17 +241,72 @@ class OrderBot {
     return null;
   }
 
-  /** Quita del pedido lo que no está disponible en la web y avisa. */
+  /** Quita del pedido lo que está oculto en la web (producto, tamaño o tipo de papas) y avisa. */
   _filterAvailable(lines) {
     const ok = [];
     const off = [];
+    const notes = [];
+    const tipos = this._papasTypes();
     for (const l of lines) {
       const p = this._product(l.key);
-      if (parser.isAvailable(p)) ok.push(l);
-      else off.push(p.nombre);
+      if (!parser.isAvailable(p)) { off.push(p.nombre); continue; }
+      const esPapas = p.key === 'papas' || p.key === 'papas_burger';
+      if ((p.opciones || []).includes('papas')) {
+        if (!tipos.length) {
+          if (esPapas) { off.push('papas'); continue; }
+          // Combo o boneless: se anota, pero sin preguntar el tipo de papas
+          l.missing = l.missing.filter(x => x !== 'papas');
+          delete l.options.papas;
+        } else if (l.options.papas && !tipos.includes(l.options.papas)) {
+          const pedidas = `papas ${l.options.papas.toLowerCase()}`;
+          if (esPapas) { off.push(`${pedidas} (sí hay ${this._tiposTexto(tipos)})`); continue; }
+          notes.push(`Por ahora no tenemos ${pedidas} 😔`);
+          delete l.options.papas;
+          if (!l.missing.includes('papas')) l.missing.push('papas');
+        }
+      }
+      if (l.size) {
+        const sizes = this._sizesFor(l);
+        if (!sizes.some(t => t.nombre === l.size)) {
+          const nombre = p.key === 'papas' ? `Papas ${l.options.papas || ''} ${l.size}`.replace(/\s+/g, ' ') : `${p.nombre} ${l.size}`;
+          off.push(sizes.length ? `${nombre} (sí hay ${sizes.map(t => `*${t.nombre}*`).join(' o ')})` : nombre);
+          continue;
+        }
+        // No dijo tamaño y el de siempre está oculto: no se le anota otro por nuestra cuenta
+        // (cuesta distinto); se le pregunta.
+        if (l.sizeDefault && l.size !== p.tamanos[0].nombre) {
+          l.size = null;
+          if (!l.missing.includes('size')) l.missing.unshift('size');
+        }
+      }
+      ok.push(l);
     }
-    const note = off.length ? `Por ahora no tenemos ${[...new Set(off)].join(', ')} 😔` : null;
-    return { ok, note };
+    if (off.length) notes.unshift(`Por ahora no tenemos ${[...new Set(off)].join(', ')} 😔`);
+    return { ok, note: notes.length ? [...new Set(notes)].join('\n') : null };
+  }
+
+  /** Cuando solo queda una opción posible no se pregunta: se anota y se avisa. */
+  _autoFill(st) {
+    const notes = [];
+    const tipos = this._papasTypes();
+    for (const l of st.cart || []) {
+      const p = this._product(l.key);
+      if (!p) continue;
+      const esPapas = p.key === 'papas' || p.key === 'papas_burger';
+      // Combo o boneless con un solo tipo de papas disponible
+      if (l.missing.includes('papas') && tipos.length === 1 && !esPapas) {
+        l.options.papas = tipos[0];
+        l.missing = l.missing.filter(x => x !== 'papas');
+        notes.push(`Por ahora solo tenemos papas ${tipos[0].toLowerCase()} 🍟`);
+      }
+      // Solo queda el tamaño de siempre (el primero): se anota sin preguntar. Si el que queda es
+      // otro, se pregunta con su precio. Las papas con hamburguesa se preguntan: complemento u orden.
+      if (l.missing.includes('size') && !(p.key === 'papas' && this._burgerCount(st) > 0 && !l.aparte)) {
+        const sizes = this._sizesFor(l);
+        if (sizes.length === 1 && sizes[0].nombre === p.tamanos[0].nombre) { l.size = sizes[0].nombre; l.missing = l.missing.filter(x => x !== 'size'); }
+      }
+    }
+    return notes.length ? [...new Set(notes)].join('\n') : null;
   }
 
   _productInfo(key) {
@@ -227,7 +320,8 @@ class OrderBot {
     }
     const desc = p.descripcion || p.detalle || '';
     let txt = `*${p.nombre}* — ${price}${desc ? '\n' + desc : ''}`;
-    if (['burger', 'hotdog'].includes(p.tipo)) txt += `\n🍟 No incluye papas: puede agregarle gajo o francesas con cheddar por +${fmt(this._price('papas_burger'))}.`;
+    const tiposPapas = this._papasTypes();
+    if (['burger', 'hotdog'].includes(p.tipo) && tiposPapas.length) txt += `\n🍟 No incluye papas: puede agregarle ${tiposPapas.map(v => v.toLowerCase()).join(' o ')} con cheddar por +${fmt(this._price('papas_burger'))}.`;
     if (!parser.isAvailable(p)) txt = `Por ahora no tenemos *${p.nombre}* 😔`;
     return txt;
   }
@@ -246,6 +340,8 @@ class OrderBot {
   _isGenericBurger(st, t, lines) {
     if (!GENERIC_BURGER_RE.test(t)) return false;
     if (lines.some(l => this._product(l.key)?.tipo === 'burger')) return false;
+    // "las papas son para la hamburguesa": habla de la que ya pidió, no pide otra
+    if (this._burgerCount(st) > 0 && new RegExp('\\bpara (la|las|mi|mis|su|sus|el|los) ' + GENERIC_BURGER_RE.source.replace(/^\\b/, '')).test(t)) return false;
     const qm = new RegExp(HAS_QTY_RE.source + '\\s+(?:de\\s+)?(?:las\\s+|los\\s+)?' + GENERIC_BURGER_RE.source.replace(/^\\b/, '')).exec(t);
     const qty = qm ? (Number(qm[1]) || QTY_WORDS[qm[1]] || 1) : 1;
     st.genericQty = qty > 1 ? qty : null;
@@ -279,12 +375,15 @@ class OrderBot {
     const rows = [];
     for (const p of this.menu.productos) {
       if (!parser.isAvailable(p)) continue;
+      if (p.key === 'papas_burger' && !this._papasTypes().length) continue;
       const price = p.tamanos && p.tamanos.length
         ? p.tamanos.filter(x => !x._ocultoWeb).map(x => `${x.nombre} ${fmt(x.precio)}`).join(' / ')
         : fmt(p.precio);
       const opts = (p.opciones || []).map(o => {
         const op = this.menu.opciones[o];
-        return op ? `${op.etiqueta.toLowerCase()}: ${Object.keys(op.valores).join(' o ')}` : '';
+        if (!op) return '';
+        const valores = o === 'papas' ? this._papasTypes() : Object.keys(op.valores);
+        return valores.length ? `${op.etiqueta.toLowerCase()}: ${valores.join(' o ')}` : '';
       }).filter(Boolean).join('; ');
       const desc = p.descripcion || p.detalle || '';
       const nota = p.key === 'papas_burger' ? ' (solo como complemento de hamburguesa u hot dog)' : '';
@@ -317,7 +416,7 @@ class OrderBot {
       if (lines.length) {
         if (st.state === 'more') {
           for (const l of lines) {
-            if (l.key === 'coca' && l.missing.includes('size')) { l.size = '600 ml'; l.missing = l.missing.filter(x => x !== 'size'); }
+            if (l.key === 'coca' && l.missing.includes('size') && parser.sizeAvailable(this._product('coca'), '600 ml')) { l.size = '600 ml'; l.missing = l.missing.filter(x => x !== 'size'); }
           }
         }
         st.fails = 0;
@@ -495,7 +594,7 @@ class OrderBot {
       // Preguntas sobre el menú (qué trae, cuánto cuesta, si incluye papas)
       if (['idle', 'ordering', 'more', 'ask_option'].includes(st.state) && await this._maybeAnswer(chat, st, text, t)) {
         if (st.state === 'idle') await this._start(chat, st, '');
-        else if (st.state === 'ask_option' && st.cart[st.asking?.idx]) await this._say(chat, this._questionFor(st.cart[st.asking.idx], st.asking.what));
+        else if (st.state === 'ask_option' && st.cart[st.asking?.idx]) await this._say(chat, this._questionFor(st.cart[st.asking.idx], st.asking.what, st));
         return this._touch(st);
       }
 
@@ -708,7 +807,8 @@ class OrderBot {
     const { ok, note } = this._filterAvailable(lines);
     this._addLines(st, ok);
     const papasNote = this._fixPapas(st);
-    const notes = [st.pendingNote, note, papasNote].filter(Boolean);
+    const autoNote = this._autoFill(st);
+    const notes = [st.pendingNote, note, autoNote, papasNote].filter(Boolean);
     st.pendingNote = notes.length ? notes.join('\n') : null;
   }
 
@@ -733,20 +833,52 @@ class OrderBot {
     }
   }
 
-  _questionFor(line, what) {
+  /** ¿Estas papas sueltas podrían ser el complemento de $25? (hay hamburguesa u hot dog en el pedido) */
+  _puedeComplemento(line, st) {
+    const comp = this._product('papas_burger');
+    const tipo = line.options && line.options.papas;
+    const tipos = this._papasTypes();
+    return this._burgerCount(st || this._st || {}) > 0 && !line.aparte && !!comp && parser.isAvailable(comp)
+      && (tipo ? tipos.includes(tipo) : tipos.length > 0);
+  }
+
+  /** "En XL no tenemos papas gajo 😔 (sí hay en *M*)" o "Por ahora no tenemos papas gajo 😔". */
+  _noHayPapas(tipo, size) {
+    const nombre = `papas ${String(tipo).toLowerCase()}`;
+    if (size && this._papasTypes().includes(tipo)) {
+      const otros = this._sizesFor({ key: 'papas', options: { papas: tipo } }).map(sz => `*${sz.nombre}*`);
+      return `En *${size}* no tenemos ${nombre} 😔${otros.length ? ` (sí hay en ${otros.join(' o ')})` : ''}`;
+    }
+    return `Por ahora no tenemos ${nombre} 😔`;
+  }
+
+  _questionFor(line, what, st) {
     const p = this._product(line.key);
     const label = p.key === 'papas_burger' || p.key === 'papas' ? '' : `${p.nombre}: `;
-    if (what === 'size' && p.key === 'papas') {
-      const m = fmt(this._price('papas', 'M'));
-      const xl = fmt(this._price('papas', 'XL'));
-      return this._burgerCount(this._st || {}) > 0 && !line.aparte
-        ? `¿Las papas son *para su burger* (+${fmt(this._price('papas_burger'))}, con cheddar) o una orden aparte: *M* ${m} o *XL* ${xl}?`
-        : `¿Las papas *M* (${m}) o *XL* (${xl})?`;
-    }
     if (what === 'size') {
-      const opts = p.tamanos.map(t => `*${t.nombre}*`);
+      const sizes = this._sizesFor(line);
+      if (p.key === 'papas' && this._puedeComplemento(line, st)) {
+        return `¿Las papas son *para su burger* (+${fmt(this._price('papas_burger'))}, con cheddar) o una orden aparte: ${sizes.map(t => `*${t.nombre}* ${fmt(t.precio)}`).join(' o ')}?`;
+      }
+      // Solo queda un tamaño y no es el de siempre: se confirma con su precio
+      if (sizes.length === 1) {
+        const tipo = p.key === 'papas' && line.options && line.options.papas;
+        const nombre = p.key === 'papas' ? `las papas${tipo ? ' ' + tipo.toLowerCase() : ''}` : p.nombre;
+        return `Por ahora ${nombre} solo hay en *${sizes[0].nombre}* (${fmt(sizes[0].precio)}) ¿Se lo anoto así?`;
+      }
+      if (p.key === 'papas') return `¿Las papas ${sizes.map(t => `*${t.nombre}* (${fmt(t.precio)})`).join(' o ')}?`;
+      const opts = sizes.map(t => `*${t.nombre}*`);
       const list = opts.length > 1 ? `${opts.slice(0, -1).join(', ')} o ${opts[opts.length - 1]}` : opts[0];
       return `¿De qué tamaño ${p.tipo === 'bebida' ? 'la' : 'el'} ${p.nombre}? ${list}`;
+    }
+    if (what === 'papas') {
+      const size = p.key === 'papas' ? line.size : null;
+      const tipos = this._papasTypes(size);
+      if (tipos.length === 1) {
+        // En ese tamaño solo queda un tipo, o de plano solo hay un tipo de papas
+        const donde = size && this._papasTypes().length > 1 ? `En *${size}* solo` : 'Por ahora solo';
+        return `${label}${donde} tenemos papas *${tipos[0].toLowerCase()}* 🍟 ¿Se las pongo así?`;
+      }
     }
     const op = this.menu.opciones[what];
     return `${label}${op ? op.pregunta : '¿Cuál prefiere?'}`;
@@ -761,7 +893,7 @@ class OrderBot {
       st.state = 'ask_option';
       st.asking = { idx, what: st.cart[idx].missing[0] };
       st.optionFails = 0;
-      await this._say(chat, note + this._questionFor(st.cart[idx], st.asking.what));
+      await this._say(chat, note + this._questionFor(st.cart[idx], st.asking.what, st));
       return;
     }
     if (!st.cart.length) {
@@ -786,6 +918,9 @@ class OrderBot {
       line.key = 'papas_burger';
       line.size = null;
       line.qty = Math.max(1, this._burgerCount(st) - yaTiene);
+      // "gajo, para la burger": el tipo dicho en la misma respuesta también cuenta
+      const tipoDicho = parser.resolveOption(this.menu, 'papas', t);
+      if (tipoDicho && this._papasTypes().includes(tipoDicho)) line.options.papas = tipoDicho;
       line.missing = line.options.papas ? [] : ['papas'];
       const papasNote = this._fixPapas(st);
       if (papasNote) st.pendingNote = papasNote;
@@ -795,18 +930,104 @@ class OrderBot {
       line.aparte = true;
       return this._askPendingOrMore(chat, st);
     }
+    // Alias de tamaños de las papas sueltas y de tipos (gajo/francesas), para separar "xl francesas"
+    const loose = this._product('papas');
+    const sizeRes = loose ? loose.tamanos.flatMap(tm => tm._aliases) : [];
+    const typeRes = ((this.menu.opciones.papas || {})._valores || []).flatMap(v => v.res);
+    const strip = (txt, res) => res.reduce((acc, re) => { re.lastIndex = 0; return acc.replace(re, ' '); }, txt);
+
+    // Se preguntaba el tipo del complemento ($25) y contestó con un tamaño ("xl francesas") o
+    // "aparte": quiere una orden suelta, no el complemento.
+    if (p.key === 'papas_burger' && what === 'papas' && loose && parser.isAvailable(loose)
+      && (parser.resolveSize(loose, strip(t, typeRes)) || /\b(aparte|orden|suelta|sola|separad\w*)\b/.test(t))) {
+      const qm = HAS_QTY_RE.exec(t);
+      line.key = 'papas';
+      line.size = null;
+      line.aparte = true;
+      line.qty = qm ? (Number(qm[1]) || QTY_WORDS[qm[1]] || 1) : 1;
+      line.missing = ['size', ...(line.options.papas ? [] : ['papas'])];
+      st.asking = { idx, what: 'size' };
+      return this._onOption(chat, st, text, t);
+    }
+
+    // Papas sueltas: puede decir tamaño y tipo juntos ("gajo m"), o cambiar de tamaño cuando el
+    // tipo que quería no hay en el que pidió ("en XL no hay gajo, sí en M" → "m").
+    if (p.key === 'papas') {
+      // En las palabras que valen para las dos cosas ("normales") manda lo que se preguntó
+      const sz = what === 'size' ? parser.resolveSize(p, t) : parser.resolveSize(p, strip(t, typeRes));
+      const tp = what === 'size' ? parser.resolveOption(this.menu, 'papas', strip(t, sizeRes)) : parser.resolveOption(this.menu, 'papas', t);
+      const size2 = sz || line.size;
+      const tipo2 = tp || line.options.papas || line.wantedPapas;
+      const cambia = (sz && sz !== line.size) || (tp && tp !== line.options.papas);
+      if (cambia && size2 && tipo2) {
+        const oculto = (p._ocultoPor || {})[`${tipo2} ${size2}`] || !parser.sizeAvailable(p, size2);
+        if (!oculto) {
+          line.size = size2;
+          line.options.papas = tipo2;
+          line.missing = [];
+          delete line.wantedPapas;
+          return this._askPendingOrMore(chat, st);
+        }
+        // Pidió una combinación que no hay ("gajo xl"): se queda el tamaño y se ofrece lo que sí hay
+        if (sz && tp && parser.sizeAvailable(p, size2)) {
+          line.size = size2;
+          delete line.options.papas;
+          line.missing = ['papas'];
+          line.wantedPapas = tipo2;
+          st.asking = { idx, what: 'papas' };
+          const hay = this._papasTypes(size2);
+          const q = hay.length === 1 ? `¿Se las pongo *${hay[0].toLowerCase()}*?` : this._questionFor(line, 'papas', st);
+          await this._say(chat, `${this._noHayPapas(tipo2, size2)} ${q}`);
+          return;
+        }
+      }
+    }
     if (what === 'size') {
       value = parser.resolveSize(p, t);
       if (!value && num) value = (p.tamanos[Number(num[1]) - 1] || {}).nombre || null;
+      // "Solo hay en XL ($95), ¿se lo anoto así?" → sí / no
+      const sizes = this._sizesFor(line);
+      if (!value && sizes.length === 1 && !(p.key === 'papas' && this._puedeComplemento(line, st))) {
+        if (YES_RE.test(t)) value = sizes[0].nombre;
+        else if (NO_RE.test(t)) {
+          st.cart.splice(idx, 1);
+          return this._askPendingOrMore(chat, st);
+        }
+      }
     } else {
       value = parser.resolveOption(this.menu, what, t);
       if (!value && num) value = Object.keys(this.menu.opciones[what]?.valores || {})[Number(num[1]) - 1] || null;
     }
+    // Lo oculto en la web no se anota
+    if (what === 'size' && value && !this._sizesFor(line).some(sz => sz.nombre === value)) {
+      await this._say(chat, `Ese tamaño no lo tenemos 😔 ${this._questionFor(line, what, st)}`);
+      return;
+    }
+    if (what === 'papas') {
+      const size = p.key === 'papas' ? line.size : null;
+      const tipos = this._papasTypes(size);
+      const esPapas = p.key === 'papas' || p.key === 'papas_burger';
+      if (!value && tipos.length === 1 && YES_RE.test(t)) value = tipos[0];
+      if (!value && tipos.length === 1 && esPapas && NO_RE.test(t)) {
+        st.cart.splice(idx, 1); // "solo tenemos francesas, ¿se las pongo así?" → "no"
+        st.papasOffered = true;  // ya dijo que no: no se le vuelven a ofrecer
+        return this._askPendingOrMore(chat, st);
+      }
+      if (value && !tipos.includes(value)) {
+        line.wantedPapas = value;
+        const q = tipos.length === 1 ? `¿Se las pongo *${tipos[0].toLowerCase()}*?` : this._questionFor(line, what, st);
+        await this._say(chat, `${this._noHayPapas(value, size)} ${q}`);
+        return;
+      }
+    }
     if (!value) {
       // Contestó otra cosa que también faltaba ("francesas" cuando se preguntó el tamaño)
       let filled = false;
+      let noHay = null;
       for (const other of line.missing.filter(x => x !== what)) {
-        const v = other === 'size' ? parser.resolveSize(p, t) : parser.resolveOption(this.menu, other, t);
+        let v = other === 'size' ? parser.resolveSize(p, t) : parser.resolveOption(this.menu, other, t);
+        if (v && other === 'size' && !this._sizesFor(line).some(sz => sz.nombre === v)) v = null;
+        if (v && other === 'papas' && !this._papasTypes().includes(v)) { noHay = v; v = null; }
         if (v) {
           if (other === 'size') line.size = v; else line.options[other] = v;
           line.missing = line.missing.filter(x => x !== other);
@@ -814,13 +1035,19 @@ class OrderBot {
         }
       }
       if (filled) return this._askPendingOrMore(chat, st);
+      if (noHay) {
+        const hay = this._papasTypes();
+        await this._say(chat, `${this._noHayPapas(noHay, null)}${hay.length ? ` (sí hay ${this._tiposTexto(hay)})` : ''} ${this._questionFor(line, what, st)}`);
+        return;
+      }
       st.optionFails = (st.optionFails || 0) + 1;
       if (st.optionFails >= 3) { chat.botPaused = true; await this._say(chat, 'Le paso con una persona para ayudarle 🙌'); return; }
-      await this._say(chat, `Perdón, no le entendí 😅 ${this._questionFor(line, what)}`);
+      await this._say(chat, `Perdón, no le entendí 😅 ${this._questionFor(line, what, st)}`);
       return;
     }
     if (what === 'size') line.size = value; else line.options[what] = value;
     line.missing = line.missing.filter(x => x !== what);
+    delete line.wantedPapas;
     await this._askPendingOrMore(chat, st);
   }
 
@@ -842,6 +1069,9 @@ class OrderBot {
     const tipos = new Set((st.cart || []).map(c => this._product(c.key)?.tipo));
     return (this.menu.sugerencias || []).filter(s => {
       if (keys.has(s.key)) return false;
+      // Oculto en la web (el producto o ese tamaño): no se ofrece
+      const p = this._product(s.key);
+      if (!parser.isAvailable(p) || (s.tamano && !parser.sizeAvailable(p, s.tamano))) return false;
       if (s.soloSiHay && !s.soloSiHay.some(tp => tipos.has(tp))) return false;
       return true;
     });
@@ -852,18 +1082,19 @@ class OrderBot {
     st.papasOffer = null;
     const hasPapas = (st.cart || []).some(c => c.key === 'papas' || c.key === 'papas_burger');
     if (hasPapas || st.papasOffered) return '';
-    const m = this._product('papas') && parser.isAvailable(this._product('papas')) ? this._price('papas', 'M') : null;
-    const xl = m != null ? this._price('papas', 'XL') : null;
-    const sueltas = m != null ? `órdenes de papas *M* ${fmt(m)} o *XL* ${fmt(xl)}` : '';
+    const tamanos = this._sueltasTexto();
+    const sueltas = tamanos ? `órdenes de papas ${tamanos}` : '';
     const comp = this._product('papas_burger');
+    const tiposPapas = this._papasTypes();
     const n = this._burgerCount(st);
     st.papasOffered = true;
-    if (n > 0 && comp && parser.isAvailable(comp)) {
+    if (n > 0 && comp && parser.isAvailable(comp) && tiposPapas.length) {
       st.papasOffer = 'complemento';
       const tipos = new Set(st.cart.map(c => this._product(c.key)?.tipo));
       const nombres = [tipos.has('burger') && (n > 1 ? 'hamburguesas' : 'hamburguesa'), tipos.has('hotdog') && (n > 1 ? 'hot dogs' : 'hot dog')].filter(Boolean);
       const paraQue = `${n > 1 ? 'sus' : 'su'} ${nombres.join(' y ')}`;
-      return `\n🍟 ¿Le agrego papas a ${paraQue}? *Gajo* o *francesas* con cheddar por +${fmt(this._price('papas_burger'))}${n > 1 ? ' cada una' : ''}.${sueltas ? ` También hay ${sueltas}.` : ''}`;
+      const cuales = tiposPapas.map((v, i) => `*${i === 0 ? v : v.toLowerCase()}*`).join(' o ');
+      return `\n🍟 ¿Le agrego papas a ${paraQue}? ${cuales} con cheddar por +${fmt(this._price('papas_burger'))}${n > 1 ? ' cada una' : ''}.${sueltas ? ` También hay ${sueltas}.` : ''}`;
     }
     if (sueltas) { st.papasOffer = 'sueltas'; return `\n🍟 También tenemos ${sueltas}.`; }
     return '';
@@ -926,8 +1157,11 @@ class OrderBot {
     const soloPapasSinTamano = lines.length === 1 && lines[0].key === 'papas' && lines[0].missing.includes('size')
       && !/(aparte|orden|suelta|sola|separad)/.test(t);
     if ((!lines.length || soloPapasSinTamano) && st.papasOffer === 'complemento') {
-      const tipoPapas = parser.resolveOption(this.menu, 'papas', t);
+      let tipoPapas = parser.resolveOption(this.menu, 'papas', t);
       if (tipoPapas || soloPapasSinTamano || (YES_RE.test(t) && !(st.lastAsked && st.lastAsked.length))) {
+        // La oferta ya decía cuál hay: si solo queda un tipo, es ese
+        const hay = this._papasTypes();
+        if (!tipoPapas && hay.length === 1) tipoPapas = hay[0];
         const yaTiene = st.cart.filter(c => c.key === 'papas_burger').reduce((n, c) => n + c.qty, 0);
         const qm = HAS_QTY_RE.exec(t);
         const pedidas = qm ? (Number(qm[1]) || QTY_WORDS[qm[1]] || 0) : 0;
@@ -940,7 +1174,7 @@ class OrderBot {
     if (lines.length) {
       // Se ofreció Coca de 600: si no dice tamaño, es esa
       for (const l of lines) {
-        if (l.key === 'coca' && l.missing.includes('size')) { l.size = '600 ml'; l.missing = l.missing.filter(x => x !== 'size'); }
+        if (l.key === 'coca' && l.missing.includes('size') && parser.sizeAvailable(this._product('coca'), '600 ml')) { l.size = '600 ml'; l.missing = l.missing.filter(x => x !== 'size'); }
       }
       st.fails = 0;
       this._take(st, lines);
@@ -1104,6 +1338,7 @@ class OrderBot {
     if (NO_RE.test(t) || RESET_RE.test(t) || /\b(cambi|quita|agrega|falt|mejor)\w*/.test(t)) {
       st.humanUntil = Date.now() + 3 * HOUR;
       this.wa.emit('order-bot-error', { jid: chat.jid });
+      await this._savePayment(st, { waNeedsHuman: 'El cliente no confirmó: quiere cambiar algo. Escríbale por WhatsApp.' });
       await this._say(chat, 'Sin problema 🙌 En un momento le atiende una persona para ajustarlo.');
       return;
     }
@@ -1131,6 +1366,7 @@ class OrderBot {
       }
       await this._say(chat, `Perfecto 👍 En un momento le pasamos los datos para transferencia. Monto: *${fmt(st.total)}*\nPor favor mándenos su comprobante a este mismo número 🙏`);
       this.wa.emit('order-bot-error', { jid: chat.jid });
+      await this._savePayment(st, { waNeedsHuman: 'Falta mandarle al cliente los datos para la transferencia.' });
       await this._finish(chat, st);
       st.humanUntil = Date.now() + 3 * HOUR; // los datos se mandan a mano
       return;
