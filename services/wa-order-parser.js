@@ -16,6 +16,8 @@ const NUMBER_WORDS = {
   par: 2,
 };
 const UNIT_AFTER = /^\s*(g|gr|grs|gramos?|kg|kilos?|l|lt|lts|litros?|ml|pz|pzas?|piezas?)\b/;
+// Combo o boneless pedido sin sus papas (vienen incluidas; el precio no cambia)
+const SIN_PAPAS = 'Sin papas';
 
 function normalize(text) {
   return String(text || '')
@@ -40,6 +42,8 @@ function loadMenu() {
   const raw = JSON.parse(fs.readFileSync(MENU_FILE, 'utf8'));
   for (const p of raw.productos) {
     p._aliases = (p.alias || []).map(a => ({ text: normalize(a), re: aliasRegex(a) }));
+    // Alias que solo valen si el contexto no dice otra cosa ("bbq" también es una salsa de boneless)
+    p._weak = (p.aliasDebil || []).map(a => ({ text: normalize(a), re: aliasRegex(a) }));
     for (const t of p.tamanos || []) {
       t._aliases = (t.alias || []).map(a => aliasRegex(a));
       t._aliasLens = (t.alias || []).map(a => normalize(a).length);
@@ -67,7 +71,8 @@ const COMMON_WORDS = new Set(['mando', 'manda', 'mande', 'mandar', 'mandas', 'or
   'tambien', 'nomas', 'nadamas', 'seria', 'serian', 'ahora', 'luego', 'antes', 'despues', 'listo', 'lista', 'misma', 'mismo',
   'salsa', 'salsas', 'carne', 'carnes', 'pollo', 'media', 'medio', 'doble', 'dobles', 'triples', 'grandes', 'chica', 'chico',
   'colonia', 'numero', 'entre', 'esquina', 'frente', 'junto', 'cerca', 'donde', 'cuando', 'porque', 'hasta', 'desde', 'sobre',
-  'combos', 'caros', 'claro', 'clara', 'bolas', 'bolsa', 'bolsas', 'queso', 'quesos', 'pagar', 'pagare', 'pagos', 'tarde', 'tardan', 'tarda']);
+  'combos', 'caros', 'claro', 'clara', 'bolas', 'bolsa', 'bolsas', 'queso', 'quesos', 'pagar', 'pagare', 'pagos', 'tarde', 'tardan', 'tarda',
+  'persona', 'personas']);
 
 /** Distancia de edición (con letras volteadas como un solo error), cortada en `max`. */
 function editDistance(a, b, max) {
@@ -166,6 +171,23 @@ function findMatches(menu, text) {
       }
     }
   }
+  // "una bbq" es la hamburguesa; "boneles bbq", "salsa bbq" o "bbq dulce" es la salsa
+  for (const p of menu.productos) {
+    for (const a of p._weak || []) {
+      a.re.lastIndex = 0;
+      let m;
+      while ((m = a.re.exec(text)) !== null) {
+        const start = m.index + m[1].length;
+        const end = m.index + m[0].length;
+        if (a.re.lastIndex === m.index) a.re.lastIndex++;
+        const before = text.slice(Math.max(0, start - 30), start);
+        if (/^\s+(?:dulce|picante|ranch)\b/.test(text.slice(end))) continue;
+        if (/\b(?:con|de|en|salsa|sabor|banad[oa]s?)\s*$/.test(before)) continue;
+        if (/\b(?:boneles|boneless|bonless|bonles|alitas)\b(?:(?!,|;|\by\b).)*$/.test(before)) continue;
+        all.push({ product: p, start, end, len: a.text.length, weak: true });
+      }
+    }
+  }
   all.sort((x, y) => (y.len - x.len) || (x.start - y.start));
   const taken = [];
   for (const m of all) {
@@ -216,6 +238,7 @@ function resolveSize(product, zone) {
 /**
  * Convierte un texto en renglones. Cada renglón:
  * { key, qty, size, options:{papas:'Gajo'}, missing:['size'|'papas'|...] }
+ * más `pos`/`end` (dónde se mencionó, sobre el texto normalizado y corregido) y `qtyExplicit`.
  */
 function parseOrderText(menu, rawText, context = {}) {
   const text = context.fuzzy === false ? normalize(rawText) : fixTypos(menu, normalize(rawText));
@@ -233,6 +256,8 @@ function parseOrderText(menu, rawText, context = {}) {
     // "boneles con papas gajo": las papas son la opción del renglón anterior, no un producto nuevo
     if (prev && explicitQty == null && m.product.key === 'papas' && prev._opts.includes('papas') && !prev.options.papas) {
       prev._zoneEnd = matches[i + 1] ? matches[i + 1].start : text.length;
+      // "combo amigos sin papas": las papas vienen incluidas y el cliente no las quiere
+      if (/(^|\s)sin(\s+(las|la|sus|los))?\s*$/.test(before)) prev._fixed = { papas: SIN_PAPAS };
       prevEnd = m.end;
       continue;
     }
@@ -256,6 +281,10 @@ function parseOrderText(menu, rawText, context = {}) {
     lines.push({
       key: product.key,
       qty,
+      qtyExplicit: explicitQty != null, // dijo cuántos ("2 premium"), no se supuso 1
+      weak: !!m.weak,                   // se reconoció por un alias débil ("bbq")
+      pos: m.start,                     // dónde se mencionó en el texto (para leer "la coca no", "sin…")
+      end: m.end,
       size: null,
       options: {},
       missing: [],
@@ -282,12 +311,14 @@ function parseOrderText(menu, rawText, context = {}) {
         }
       }
     }
+    // "sin picante", "sin gajo": lo que va después de "sin" no es la opción elegida
+    const zoneOpts = zone.replace(/\bsin\s+(?!azucar\b)(?:(?:la|el|las|los|nada\s+de)\s+)?[a-z]+/g, ' ');
     for (const opt of line._opts) {
-      const val = resolveOption(menu, opt, zone);
+      const val = (line._fixed && line._fixed[opt]) || resolveOption(menu, opt, zoneOpts);
       if (val) line.options[opt] = val;
       else line.missing.push(opt);
     }
-    delete line._tipo; delete line._opts; delete line._zoneStart; delete line._zoneEnd;
+    delete line._tipo; delete line._opts; delete line._zoneStart; delete line._zoneEnd; delete line._fixed;
   }
 
   return lines;
@@ -322,6 +353,7 @@ function priceLine(menu, line) {
     tipo: p.tipo,
     name,
     detalle: p.detalle || '',
+    nota: line.nota || '', // indicación del cliente para la cocina ("sin cebolla")
     extras,
     quantity: line.qty,
     unitPrice: unit,
@@ -397,4 +429,4 @@ function isAvailable(product) {
   return !!product && product.activo !== false && !product._ocultoWeb;
 }
 
-module.exports = { applyLiveMenu, fixTypos, isAvailable, sizeAvailable, loadMenu, normalize, parseOrderText, priceLine, resolveOption, resolveSize, aliasRegex, testAny };
+module.exports = { applyLiveMenu, fixTypos, isAvailable, sizeAvailable, loadMenu, normalize, parseOrderText, priceLine, resolveOption, resolveSize, aliasRegex, testAny, SIN_PAPAS };

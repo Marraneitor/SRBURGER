@@ -19,6 +19,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const parser = require('./wa-order-parser');
 const ai = require('./wa-ai');
+const edits = require('./wa-order-edits');
 const store = require('./wa-firestore');
 const { loadLiveMenu } = require('./wa-live-menu');
 
@@ -28,6 +29,7 @@ const BOT_CONFIG_FILE = path.join(ROOT, 'data', 'wa-order-bot.json');
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 const HUMAN_PAUSE_MS = 2 * HOUR;      // si el negocio escribe a mano, el bot se calla
+const HANDOFF_PAUSE_MS = 10 * MIN;    // tras "le paso con una persona": si nadie del negocio contestó, el bot regresa solo
 const CART_EXPIRE_MS = 2 * HOUR;      // pedido a medias olvidado
 const WAITING_EXPIRE_MS = 6 * HOUR;   // esperando envío sin respuesta
 const DONE_QUIET_MS = 3 * HOUR;       // tras confirmar, no iniciar otro pedido enseguida
@@ -38,8 +40,11 @@ const LIVE_MENU_TTL_MS = 10 * MIN;    // precios de la web se refrescan cada 10 
 const NO_RE = /^(no+|nop|nel|nada|nada mas|es todo|eso es todo|seria todo|asi esta bien|asi|listo|ya|ya es todo|solo eso|no gracias|no,? gracias|ninguno|ninguna|terminar|ya no)\b/;
 const YES_RE = /^(si+|sip|claro|va|ok|okey|dale|sale)\b/;
 const CONFIRM_RE = /^(si+|sip|simon|claro|va|ok|okey|oki|dale|sale|confirm\w*|adelante|correcto|de acuerdo|esta bien|bien|perfecto|por favor|porfa|listo)\b/;
+// Tras "¿se lo anoto?": "esa", "esa misma", "la quiero", "anótela"
+const ACCEPT_ASKED_RE = /^(?:(?:quiero|dame|deme)\s+)?(?:es[aeo]s?(?:\s+mism[ao]s?|\s+mer[ao]s?|\s+quiero)?|l[ao]s?\s+quiero|anot[ae]\w*|apunt[ae]\w*)\b/;
 const RESET_RE = /\b(borra|borrar|empezar de nuevo|empezar otra vez|reiniciar|cancela|cancelar)\b/;
-const HUMAN_RE = /\b(asesor|humano|una persona|encargad[oa]|hablar con alguien)\b/;
+const HUMAN_RE = /\b(asesor[a]?|humano|encargad[oa]|persona real|hablar con (alguien|una persona)|(con|a|atienda|atiende) una persona)\b/;
+const HANDOFF_TEXT_RE = /^(Le paso con una persona|Claro 🙌 En un momento le atiende una persona)/;
 const RESET_TEST_RE = /^\s*-\s*reset\s*$/i;  // "-reset": olvidar la conversación (pruebas)
 const ORDER_VERB_RE = /^(quiero|quisiera|me (das|da|regalas|mandas|pones)|dame|mandame|regalame|ponme|pideme|ordeno|ordenar|seria|serian|van a ser|para mi)\b/;
 const QUESTION_RE = /\b(traen?|incluyen?|vienen?)\b|^(que|cuanto|cuantos|cuanta|como|tienen|hay|traen?|incluyen?|lleva|llevan|de que)\b|que (trae|traen|lleva|llevan|tiene|tienen|incluye|incluyen)|ingredientes|cuanto (cuesta|cuestan|vale|valen|sale|salen|es)|precio/;
@@ -48,6 +53,14 @@ const PAPAS_ASK_RE = /(incluy|trae|vien|lleva|tiene|con papas|sin papas)/;
 const CASH_RE = /(efectivo|cash|billete|en persona|contra ?entrega)/;
 const CARD_RE = /(tarjeta|terminal|debito|credito)/;
 const TRANSFER_RE = /(transferencia|transferir|deposito|spei|clabe)/;
+// "ya transferí", "listo", "ya quedó": dice que ya pagó (se le pide la foto del comprobante)
+const PAID_RE = /\b(ya|listo|lista|hecho|hecha|transferi|transferido|transferida|deposite|depositado|pague|pagado|envie|enviado|enviada|mande|mandado|quedo|realizad[oa]|ahi esta|ahi va)\b/;
+// "ahorita la hago", "ya casi", "deme un momento": todavía no paga
+const RECEIPT_WAIT_RE = /\b(ahorita|orita|al rato|en un (?:momento|momentito|rato|ratito|minuto)|un (?:momento|momentito|minuto|segundo)|ya (?:casi|mero|merito|voy)|mas tarde|luego|espere|espereme|esperame|chance|aguante|permitame|voy a|la hago|lo hago)\b/;
+// "¿me repite la cuenta?", "no me llegaron los datos"
+const TRANSFER_AGAIN_RE = /\b(repit\w*|reenvi\w*|otra vez|de nuevo|no (?:me )?(?:llego|llegaron|aparece\w*|salio|salieron)|cual es|pasame|paseme|mandame|mandeme|datos|clabe|cuenta|banco|a nombre)\b/;
+// Estados con el pedido ya en Control de envíos: no se olvidan al pasar el chat a una persona
+const AFTER_ORDER_STATES = ['confirm_order', 'ask_payment', 'ask_cash', 'await_receipt'];
 const CLOSED_MENU_MS = 30 * MIN;      // cerrado: aviso de horario + menú, máximo cada 30 min por chat
 const CLOSED_REMINDER_MS = 2 * MIN;   // cerrado: entre medio, recordatorio corto máximo cada 2 min
 
@@ -87,6 +100,26 @@ const QTY_WORDS = { un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5,
 const HAS_QTY_RE = /\b(\d{1,2}|una?|uno|dos|tres|cuatro|cinco|seis)\b/;
 
 const COMPLEMENT_ANSWER_RE = /(burger|hamburguesa|hot ?dog|complemento|25|para (la|mi|el|las|mis|los))/;
+
+// ── Correcciones a mitad del pedido ──
+// "cancela todo", "ya no quiero nada": se olvida el pedido completo
+const CANCEL_ALL_RE = /\b(?:ya\s+no\s+(?:quiero|voy\s+a\s+querer)\s+(?:nada|pedir|el\s+pedido|mi\s+pedido)|ya\s+no\s+voy\s+a\s+pedir|(?:cancela\w*|borra\w*|elimina\w*|quita\w*)\s+(?:todo|(?:el|mi|todo\s+el)\s+pedido|la\s+orden)|olvid[ae]l[oa]|olvidenlo)\b/;
+// "ya no lo quiero", "mejor no", "quítalo", "ese no": deja el producto por el que se le preguntaba
+const PENDING_CANCEL_RE = /\b(?:ya\s+no|mejor\s+no|siempre\s+no|quital[oa]s?|cancelal[oa]s?|eliminal[oa]s?|borral[oa]s?|no\s+l[oa]s?\s+(?:quiero|queria|ocupo)|es[eao]s?\s+no|no\s+quiero\s+(?:nada|es[eao]s?)|(?:quita\w*|cancela\w*|borra\w*|elimina\w*)\s+es[eao]s?)\b/;
+// "no", "ninguna", "nada": respuesta corta que rechaza lo que se preguntó
+const PLAIN_NO_RE = /^(?:no+|nop|nel|ningun[oa]s?|nada|sin|no,?\s+gracias|no\s+quiero)\s*$/;
+// "que sean 2", "mejor dos": cambia la cantidad del producto por el que se preguntaba
+const QTY_ONLY_RE = /^(?:mejor|que\s+sean?|ponme|dame|solo|nada\s+mas|nomas|mejor\s+que\s+sean)\s+(\d{1,2}|una?|uno|dos|tres|cuatro|cinco|seis)\s*(?:mejor|porfa|por\s+favor)?$/;
+// Categorías dichas sin producto: "quita la hamburguesa", "ya no quiero el combo"
+const GENERIC_TYPES = [
+  { tipo: 'burger', re: /\b(?:hamburguesas?|hamburgesas?|amburguesas?|burgers?|burguers?)\b/g },
+  { tipo: 'combo', re: /\b(?:combos?|paquetes?)\b/g },
+  { tipo: 'postre', re: /\b(?:postres?|cheesecakes?|chesscakes?)\b/g },
+];
+const MAIN_TYPES = ['burger', 'hotdog', 'combo', 'boneles'];
+// Palabras de una dirección (para no confundir "y una coca" con la dirección)
+const ADDRESS_WORD_RE = /\b(?:calle|av|avenida|col|colonia|fracc\w*|privada|priv|cerrada|andador|callejon|manzana|mz|lote|lt|numero|num|entre|esquina|esq|frente|casa|depto|departamento|edificio|interior|int|cp|referencia|porton|barrio|ejido|carretera|km|blvd|boulevard|bulevar|infonavit|unidad|sector|zona|centro|local|tienda|iglesia|escuela|parque)\b|#/;
+const EDIT_HINT_RE = /\b(?:quita\w*|quite\w*|cambia\w*|cambie\w*|agrega\w*|anade\w*|falt[ao]\w*|mejor|cancela\w*|ya\s+no)\b/;
 
 const fmt = n => `$${Number(n || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 })}`;
 
@@ -257,7 +290,7 @@ class OrderBot {
           // Combo o boneless: se anota, pero sin preguntar el tipo de papas
           l.missing = l.missing.filter(x => x !== 'papas');
           delete l.options.papas;
-        } else if (l.options.papas && !tipos.includes(l.options.papas)) {
+        } else if (l.options.papas && l.options.papas !== parser.SIN_PAPAS && !tipos.includes(l.options.papas)) {
           const pedidas = `papas ${l.options.papas.toLowerCase()}`;
           if (esPapas) { off.push(`${pedidas} (sí hay ${this._tiposTexto(tipos)})`); continue; }
           notes.push(`Por ahora no tenemos ${pedidas} 😔`);
@@ -370,6 +403,363 @@ class OrderBot {
     return [{ key: hits[0].key, qty: qm ? (Number(qm[1]) || QTY_WORDS[qm[1]] || 1) : 1, size: null, options: {}, missing: [] }];
   }
 
+  // ── Correcciones del pedido: quitar, cambiar, cantidades e indicaciones ──
+  /** Renglones del pedido a los que se refiere una mención ("la coca de 3 litros", "las papas"). */
+  _cartMatches(st, l) {
+    const keys = l.key === 'papas' ? ['papas', 'papas_burger'] : [l.key]; // "las papas" son las que tenga anotadas
+    let cand = (st.cart || []).filter(c => keys.includes(c.key));
+    // Si dijo tamaño u opción, solo los renglones que coinciden (cuando alguno coincide)
+    const sizeSaid = l.size && !l.sizeDefault;
+    const exact = cand.filter(c => (!sizeSaid || c.size === l.size)
+      && Object.entries(l.options || {}).every(([k, v]) => c.options[k] === v));
+    if (exact.length) cand = exact;
+    return cand;
+  }
+
+  /** Nombre de un renglón para avisos: "Combo Triple Dog", "Coca-Cola 600 ml". */
+  _lineName(c) {
+    const pl = parser.priceLine(this.menu, c);
+    return pl ? pl.name : (this._product(c.key)?.nombre || '');
+  }
+  _join(names) {
+    const list = [...new Set(names.filter(Boolean))];
+    return list.length > 1 ? `${list.slice(0, -1).join(', ')} y ${list[list.length - 1]}` : (list[0] || '');
+  }
+
+  /** Lo que el cliente dijo que no quiere: no se le vuelve a ofrecer en este pedido. */
+  _decline(st, keys) {
+    st.declined = [...new Set([...(st.declined || []), ...keys])];
+    if (keys.some(k => k === 'papas' || k === 'papas_burger')) st.papasOffered = true;
+  }
+
+  /**
+   * Lee el mensaje como pedido y como corrección del pedido, sin cambiar nada todavía.
+   *   adds     renglones nuevos (ya sin lo que dijo que NO quiere)
+   *   removes  [{ targets, qty }] renglones del pedido que pide quitar (qty: "quita una")
+   *   sets     [{ target, qty }] "solo una premium", "mejor 2 premium"
+   *   declined productos que rechazó y no tenía anotados ("no quiero papas")
+   *   notes    [{ text, targets }] indicaciones para renglones ya anotados; `loose` las que no dicen de cuál
+   * @param {object|null} pending renglón por el que se le estaba preguntando (ask_option)
+   */
+  _readEdits(st, text, pending = null) {
+    const t = parser.fixTypos(this.menu, parser.normalize(text));
+    const lines = parser.parseOrderText(this.menu, text);
+    const spans = lines.map(l => ({ pos: l.pos, end: l.end }));
+    // Palabras de categoría sin decir cuál: "quita la hamburguesa", "ya no quiero el combo"
+    const generic = [];
+    for (const g of GENERIC_TYPES) {
+      g.re.lastIndex = 0;
+      let m;
+      while ((m = g.re.exec(t)) !== null) {
+        const pos = m.index;
+        const end = m.index + m[0].length;
+        if (!spans.some(s => pos < s.end && s.pos < end)) generic.push({ pos, end, generic: g.tipo });
+      }
+    }
+    const rawNotes = edits.extractNotes(t, spans);
+    const items = [...lines.map(l => ({ pos: l.pos, end: l.end, line: l })), ...generic].sort((a, b) => a.pos - b.pos);
+    const { items: roles, flags } = edits.classify(t, items, rawNotes);
+    const plan = {
+      t, flags, adds: [], removes: [], sets: [], refs: [], declined: [], notes: [], loose: [],
+      ambiguous: null, genericNeg: new Set(), anaphora: false, changed: false,
+    };
+
+    for (const it of roles) {
+      if (it.generic) {
+        if (it.role !== 'remove' && it.role !== 'bareNo') continue;
+        const cand = (st.cart || []).filter(c => this._product(c.key)?.tipo === it.generic);
+        if (it.role === 'bareNo' && !cand.length) continue;
+        plan.genericNeg.add(it.generic);
+        if (pending && cand.includes(pending)) plan.removes.push({ targets: [pending], qty: null });
+        else if (cand.length === 1) plan.removes.push({ targets: cand, qty: null });
+        else if (cand.length > 1) plan.ambiguous = it.generic;
+        continue;
+      }
+      const l = it.line;
+      const inCart = this._cartMatches(st, l);
+      let role = it.role;
+      // "no el combo triple" lo niega si lo tiene anotado; si no, es "no, el combo amigos"
+      if (role === 'bareNo') { role = inCart.length ? 'remove' : 'add'; if (role === 'add') flags.noLead = true; }
+      // "quita los aros y una coca" (no tenía coca): la coca sí la pide
+      if (role === 'remove' && it.inherited && !inCart.length && l.qtyExplicit) role = 'add';
+      // "mejor 2 premium" cuando ya tiene premium: es la cantidad, no otras dos
+      if (role === 'add' && it.viaRather && l.qtyExplicit && inCart.length === 1 && inCart[0].qty !== l.qty) role = 'set';
+      if (role === 'set' && !(inCart.length === 1 && l.qtyExplicit)) role = 'add';
+      // "sin cebolla en la premium": habla de la que ya pidió
+      if (role === 'add' && it.refLike && inCart.length && !l.qtyExplicit) role = 'ref';
+      if (it.anaphora) plan.anaphora = true;
+      it.final = role;
+      it.inCart = inCart;
+      if (role === 'remove') {
+        if (inCart.length) plan.removes.push({ targets: inCart, qty: l.qtyExplicit ? l.qty : null, line: l });
+        else plan.declined.push(l);
+      } else if (role === 'set') plan.sets.push({ target: inCart[0], qty: l.qty });
+      else if (role === 'ref') plan.refs.push(it);
+      else { l.additive = it.additive; plan.adds.push(l); }
+    }
+
+    // Indicaciones: van con el producto dicho justo antes; si no hay, con el que sigue
+    const named = roles.filter(r => !r.generic && r.final !== 'remove');
+    const byItem = new Map();
+    for (const n of rawNotes) {
+      const prev = [...named].reverse().find(r => r.end <= n.pos);
+      const next = named.find(r => r.pos >= n.end);
+      const target = prev || next;
+      if (!target) { plan.loose.push(n.text); continue; }
+      byItem.set(target, [...(byItem.get(target) || []), n.text]);
+    }
+    // "la premium sin cebolla" / "los aros y la coca no": con artículo, sin cantidad y ya anotado,
+    // se habla del que ya pidió, no de otro
+    const negated = plan.removes.length || plan.declined.length;
+    for (const it of roles) {
+      if (it.generic || it.final !== 'add') continue;
+      if (it.definite && it.inCart.length && !it.line.qtyExplicit && !it.additive && (byItem.has(it) || negated)) {
+        it.final = 'ref';
+        plan.adds = plan.adds.filter(l => l !== it.line);
+        plan.refs.push(it);
+      }
+    }
+    for (const [it, texts] of byItem) {
+      const nota = [...new Set(texts)].join(', ');
+      if (it.final === 'ref' || it.final === 'set') plan.notes.push({ text: nota, targets: it.inCart });
+      else if (it.final === 'add') it.line.nota = nota;
+    }
+    return plan;
+  }
+
+  /** Aplica al pedido lo que el cliente pidió quitar, las cantidades y las indicaciones. Devuelve los avisos. */
+  _applyEdits(st, plan) {
+    const msgs = [];
+    const gone = [];
+    for (const r of plan.removes) {
+      for (const c of r.targets) {
+        if (!st.cart.includes(c)) continue;
+        if (r.qty && r.targets.length === 1 && c.qty > r.qty) {
+          c.qty -= r.qty;
+          msgs.push(`Listo, le dejo ${c.qty} ${this._lineName(c)} 👍`);
+          continue;
+        }
+        st.cart = st.cart.filter(x => x !== c);
+        if (r.swap) plan.changed = true; else gone.push(c);
+      }
+    }
+    if (gone.length) {
+      msgs.push(`Listo, quité ${this._join(gone.map(c => this._lineName(c)))} 👍`);
+      this._decline(st, gone.map(c => c.key));
+    }
+    for (const s of plan.sets) {
+      if (!st.cart.includes(s.target)) continue;
+      s.target.qty = s.qty;
+      msgs.push(`Listo, ${s.qty} ${this._lineName(s.target)} 👍`);
+    }
+    for (const n of plan.notes) {
+      const targets = n.targets.filter(c => st.cart.includes(c));
+      if (!targets.length) continue;
+      for (const c of targets) c.nota = [...new Set([...(c.nota ? c.nota.split(', ') : []), ...n.text.split(', ')])].join(', ');
+      msgs.push(`Listo: ${this._join(targets.map(c => this._lineName(c)))} ${n.text} 👍`);
+    }
+    if (plan.declined.length) this._decline(st, plan.declined.map(l => l.key));
+    const papasNote = (gone.length || plan.changed) ? this._fixPapas(st) : null;
+    if (papasNote) msgs.push(papasNote);
+    if (msgs.length) plan.changed = true;
+    return msgs;
+  }
+
+  /** Indicación sin decir de cuál producto ("sin cebolla porfa"): al renglón que toca, o a todo el pedido. */
+  _applyLooseNotes(st, plan, pending = null) {
+    if (!plan.loose.length) return [];
+    const nota = [...new Set(plan.loose)].join(', ');
+    const main = (st.cart || []).filter(c => MAIN_TYPES.includes(this._product(c.key)?.tipo));
+    const target = (pending && st.cart.includes(pending)) ? pending
+      : (plan.adds.length === 0 && main.length === 1 ? main[0] : null);
+    plan.loose = [];
+    if (target) {
+      target.nota = [...new Set([...(target.nota ? target.nota.split(', ') : []), ...nota.split(', ')])].join(', ');
+      plan.changed = true;
+      return [`Listo: ${this._lineName(target)} ${nota} 👍`];
+    }
+    if (!(st.cart || []).length && !plan.adds.length) return [];
+    st.orderNote = [...new Set([...(st.orderNote ? st.orderNote.split(', ') : []), ...nota.split(', ')])].join(', ');
+    plan.changed = true;
+    return [`Listo: ${nota} 👍`];
+  }
+
+  /**
+   * "mejor una bbq", "cámbiala por una guacamole": si el mensaje cambia un producto por otro sin
+   * decir cuál quita, y en el pedido solo hay uno del mismo tipo, se cambia ese.
+   * También "mejor francesas": cambia el tipo de las papas ya anotadas.
+   */
+  _inferSwap(st, plan) {
+    if (plan.adds.length !== 1 || plan.removes.length || plan.flags.additive) return;
+    if (!plan.flags.swap && !plan.anaphora) return;
+    const add = plan.adds[0];
+    const p = this._product(add.key);
+    if (!p) return;
+    const cart = st.cart || [];
+    // Papas: "mejor francesas" con unas papas ya anotadas → se cambia el tipo
+    if (add.key === 'papas' && add.options.papas && (!add.size || add.sizeDefault || add.missing.includes('size'))) {
+      const papas = cart.filter(c => c.key === 'papas' || c.key === 'papas_burger');
+      if (papas.length === 1 && papas[0].options.papas !== add.options.papas
+        && this._papasTypes(papas[0].key === 'papas' ? papas[0].size : null).includes(add.options.papas)) {
+        papas[0].options.papas = add.options.papas;
+        papas[0].missing = papas[0].missing.filter(x => x !== 'papas');
+        plan.adds = [];
+        plan.swapNote = `Listo, papas ${add.options.papas.toLowerCase()} 👍`;
+        plan.changed = true;
+      }
+      return;
+    }
+    let target = null;
+    const same = cart.filter(c => this._product(c.key)?.tipo === p.tipo);
+    if (same.length === 1 && same[0].key !== add.key && (MAIN_TYPES.includes(p.tipo) || plan.anaphora)) target = same[0];
+    else if (same.length === 1 && same[0].key === add.key && p.tamanos && add.size && !add.sizeDefault && same[0].size !== add.size) target = same[0]; // "mejor la coca de 3 litros"
+    else if (!same.length && plan.anaphora && cart.length === 1) target = cart[0];
+    if (!target) return;
+    if (!add.qtyExplicit && target.qty > 1) add.qty = target.qty;
+    plan.removes.push({ targets: [target], qty: null, swap: true });
+    plan.swapped = { from: this._lineName(target) };
+  }
+
+  /** "cancela todo", "ya no quiero nada": se olvida el pedido completo. */
+  _wantsCancelAll(t) {
+    return CANCEL_ALL_RE.test(t);
+  }
+  async _cancelAll(chat, st) {
+    await this._say(chat, 'Listo, sin pedido 👍 Aquí estamos cuando guste.');
+    this._reset(st);
+  }
+
+  /**
+   * Mientras se le pregunta una opción ("¿gajo o francesas?") el cliente puede cambiar de idea:
+   * otro producto ("el combo amigos"), "ese no", "mejor…", "y una coca". Devuelve true si ya se atendió.
+   */
+  async _optionEdit(chat, st, text, t, line, p, what) {
+    const plan = this._readEdits(st, text, line);
+    const fam = (k) => (k === 'papas_burger' ? 'papas' : k);
+    const isPapasLine = fam(line.key) === 'papas';
+    const papasQ = what === 'papas' || isPapasLine;
+    const hasSalsa = (p.opciones || []).includes('salsa');
+    let removePending = false;
+    let sinPapas = false;
+    // ¿El mensaje trae la respuesta a lo que se preguntó? ("ya no hay gajo? entonces francesas")
+    const answer = what === 'size' ? parser.resolveSize(p, t) : parser.resolveOption(this.menu, what, t);
+    // Nombró el mismo producto por el que se pregunta ("sí, el combo amigos")
+    const mentionedPending = !isPapasLine && (plan.adds.some(l => l.key === line.key) || plan.refs.some(r => r.line.key === line.key));
+
+    for (const r of [...plan.removes]) {
+      if (r.targets.includes(line)) { r.targets = [line]; removePending = true; continue; }
+      // "sin papas" cuando las papas vienen con el combo: no se tocan otras papas del pedido
+      if (papasQ && !isPapasLine && r.line && fam(r.line.key) === 'papas') {
+        sinPapas = true;
+        plan.removes.splice(plan.removes.indexOf(r), 1);
+      }
+    }
+    if (papasQ && !isPapasLine && plan.declined.some(l => fam(l.key) === 'papas')) {
+      sinPapas = true;
+      plan.declined = plan.declined.filter(l => fam(l.key) !== 'papas');
+    }
+    // Lo que solo contesta la pregunta o habla del mismo producto no es un producto nuevo
+    plan.adds = plan.adds.filter(l => {
+      if (fam(l.key) === fam(line.key) && !l.additive) return false;       // "una coca de 3 litros" al preguntar el tamaño
+      if (papasQ && fam(l.key) === 'papas') return false;                   // "gajo", "papas francesas"
+      if (hasSalsa && l.weak) return false;                                 // "bbq" es la salsa
+      // "para la premium": la hamburguesa que ya pidió
+      if (isPapasLine && ['burger', 'hotdog'].includes(this._product(l.key)?.tipo) && !l.qtyExplicit && !l.additive
+        && st.cart.some(c => c.key === l.key)) return false;
+      return true;
+    });
+    const adds = plan.adds;
+    const plainNo = PLAIN_NO_RE.test(t);
+    const cancelPending = !adds.length && !answer && (PENDING_CANCEL_RE.test(t) || (RESET_RE.test(t) && !plan.removes.length));
+
+    // Rechazó lo que se le preguntaba sin nombrar otro producto
+    if (!removePending && !adds.length && !sinPapas && (cancelPending || plainNo)) {
+      if (cancelPending || isPapasLine || what === 'size') removePending = true;
+      else if (what === 'papas') sinPapas = 'ask';
+    }
+
+    // Papas incluidas (combo, boneless): se pueden pedir sin papas
+    if (sinPapas && !removePending && !adds.length) {
+      if (sinPapas === 'ask' && !st.asking.noOnce) {
+        st.asking.noOnce = true;
+        await this._say(chat, `Las papas ya vienen con su ${p.nombre} 🍟 ¿Se las pongo ${this._tiposTexto(this._papasTypes())}, o lo prefiere *sin papas*?`);
+        return true;
+      }
+      line.options.papas = parser.SIN_PAPAS;
+      line.missing = line.missing.filter(x => x !== 'papas');
+      st.pendingNote = [`Va, su ${p.nombre} sin papas 👍`, st.pendingNote].filter(Boolean).join('\n');
+      st.optionFails = 0;
+      await this._askPendingOrMore(chat, st);
+      return true;
+    }
+
+    // ¿Lo nuevo reemplaza al producto por el que se preguntaba, o se suma?
+    let replaced = false;
+    if (adds.length && !removePending) {
+      const sameTipo = adds.every(l => this._product(l.key)?.tipo === p.tipo);
+      const anyQty = adds.some(l => l.qtyExplicit);
+      const additive = plan.flags.additive || /^\s*(?:y|e|mas)\b/.test(t);
+      const f = plan.flags;
+      if (!additive && (f.swap || f.noLead || f.dangling || plan.anaphora || (sameTipo && !anyQty))) replaced = removePending = true;
+    } else if (adds.length && removePending) {
+      replaced = true; // "triple no, el combo amigos"
+    }
+    if (!removePending && !adds.length && !plan.removes.length && !plan.sets.length && !plan.notes.length && !plan.loose.length) {
+      if (answer) return false; // contestó la pregunta: siguen las reglas de siempre
+      // "triple no, el combo amigos" cuando ya es ese: se confirma y se repite la pregunta
+      if (mentionedPending) {
+        await this._say(chat, `Sí, ya quedó su ${this._lineName(line)} 👍\n${this._questionFor(line, what, st)}`);
+        return true;
+      }
+      // "no quiero aros" mientras se le pregunta otra cosa
+      if (plan.declined.length) {
+        const que = this._join(plan.declined.map(l => (fam(l.key) === 'papas' ? 'papas' : String(this._product(l.key)?.nombre || '').toLowerCase())));
+        this._decline(st, plan.declined.map(l => l.key));
+        await this._say(chat, `Va, sin ${que} 👍 ${this._questionFor(line, what, st)}`);
+        return true;
+      }
+      return false;
+    }
+
+    const msgs = [];
+    if (removePending) {
+      plan.removes = plan.removes.filter(r => !r.targets.includes(line));
+      st.cart = st.cart.filter(c => c !== line);
+      if (replaced) {
+        if (adds.length === 1 && !adds[0].qtyExplicit && line.qty > 1) adds[0].qty = line.qty;
+        msgs.push(`Listo, le cambio ${this._lineName(line)} por ${this._join(adds.map(l => `*${this._lineName(l)}*`))} 👍`);
+      } else {
+        msgs.push(isPapasLine ? 'Va, sin papas 👍' : `Listo, quité ${this._lineName(line)} 👍`);
+        this._decline(st, [line.key]);
+      }
+    }
+    msgs.push(...this._applyEdits(st, plan));
+    msgs.push(...this._applyLooseNotes(st, plan, line));
+    const papasNote = removePending ? this._fixPapas(st) : null;
+    if (papasNote) msgs.push(papasNote);
+    if (adds.length && !replaced) msgs.push(`Agregué ${this._join(adds.map(l => this._lineName(l)))} 👍`);
+    st.pendingNote = [st.pendingNote, ...msgs].filter(Boolean).join('\n') || null;
+    if (adds.length) {
+      // "gajo, y una coca": además contestó la pregunta
+      if (st.cart.includes(line)) {
+        const head = t.slice(0, Math.min(...adds.map(l => l.pos)));
+        const v = what === 'size' ? parser.resolveSize(p, head) : parser.resolveOption(this.menu, what, head);
+        const ok = v && (what === 'size' ? this._sizesFor(line).some(sz => sz.nombre === v)
+          : (what !== 'papas' || this._papasTypes(p.key === 'papas' ? line.size : null).includes(v)));
+        if (ok) {
+          if (what === 'size') line.size = v; else line.options[what] = v;
+          line.missing = line.missing.filter(x => x !== what);
+        }
+      }
+      this._take(st, adds);
+    }
+    // Solo dejó una indicación ("francesas, sin cebolla"): falta contestar la pregunta con las reglas de siempre
+    if (!removePending && !adds.length && !plan.removes.length && !plan.sets.length && st.cart.includes(line)) return false;
+    st.fails = 0;
+    await this._askPendingOrMore(chat, st);
+    return true;
+  }
+
   // ── IA: interpreta lo que las reglas no entendieron ────────────────────
   _menuTextForAI() {
     const rows = [];
@@ -398,7 +788,14 @@ class OrderBot {
    */
   async _tryAI(chat, st, text) {
     if (!ai.isEnabled()) return false;
-    const cart = this._priced(st).map(l => `${l.quantity} ${l.name}`).join(', ');
+    const cart = this._priced(st).map(l => `${l.quantity} ${l.name}${l.nota ? ` (${l.nota})` : ''}`).join(', ');
+    const pending = st.state === 'ask_option' ? (st.cart[st.asking?.idx] || null) : null;
+    let stateText = 'se le pidió que diga qué quiere pedir';
+    if (st.state === 'more') stateText = 'ya tiene productos anotados; se le preguntó si desea agregar algo más';
+    else if (pending) {
+      const q = this._questionFor(pending, st.asking.what, st).replace(/[*🍟]/g, '');
+      stateText = `falta un dato de "${this._lineName(pending)}", que ya está anotado. PREGUNTA PENDIENTE: ${q}`;
+    }
     const out = await ai.interpret({
       jid: chat.jid,
       text,
@@ -407,28 +804,99 @@ class OrderBot {
       rulesText: `- ${this._papasRule().replace(/[*🍟]/g, '').replace(/\n/g, '\n- ')}`,
       scheduleText: SCHEDULE_TEXT,
       cartText: cart,
-      stateText: st.state === 'more' ? 'ya tiene productos anotados; se le preguntó si desea agregar algo más' : 'se le pidió que diga qué quiere pedir',
+      stateText,
       history: (chat.messages || []).filter(m => m.text).slice(-9, -1),
     });
     if (!out) return false;
-    if (out.pedido) {
-      const lines = parser.parseOrderText(this.menu, out.pedido);
-      if (lines.length) {
-        if (st.state === 'more') {
-          for (const l of lines) {
-            if (l.key === 'coca' && l.missing.includes('size') && parser.sizeAvailable(this._product('coca'), '600 ml')) { l.size = '600 ml'; l.missing = l.missing.filter(x => x !== 'size'); }
-          }
+    return this._applyAI(chat, st, out, pending);
+  }
+
+  /**
+   * Aplica lo que entendió la IA: qué quitar, la respuesta a la pregunta pendiente y qué agregar.
+   * Los nombres pasan por el parser de siempre, así los precios salen del menú y no de la IA.
+   */
+  async _applyAI(chat, st, out, pending) {
+    const msgs = [];
+    let changed = false;
+    const gone = [];
+    const quitar = parser.normalize(out.quitar || '');
+    if (quitar) {
+      if (/^(?:todo|todos|el pedido|todo el pedido|pedido)$/.test(quitar)) { await this._cancelAll(chat, st); return true; }
+      for (const l of parser.parseOrderText(this.menu, out.quitar)) {
+        for (const c of this._cartMatches(st, l)) {
+          if (!st.cart.includes(c)) continue;
+          st.cart = st.cart.filter(x => x !== c);
+          gone.push(c);
         }
-        st.fails = 0;
-        st.genericQty = null;
-        this._take(st, lines);
-        await this._askPendingOrMore(chat, st);
-        return true;
       }
+      if (gone.length) changed = true;
+    }
+    const stillPending = pending && st.cart.includes(pending);
+    // La respuesta a lo que se le preguntaba ("las de cáscara" → Gajo)
+    if (stillPending && out.opcion) {
+      const what = st.asking.what;
+      const p = this._product(pending.key);
+      const o = parser.normalize(out.opcion);
+      let v = what === 'size' ? parser.resolveSize(p, o) : parser.resolveOption(this.menu, what, o);
+      if (v && what === 'size' && !this._sizesFor(pending).some(sz => sz.nombre === v)) v = null;
+      if (v && what === 'papas' && !this._papasTypes(p.key === 'papas' ? pending.size : null).includes(v)) v = null;
+      if (!v && what === 'papas' && p.key !== 'papas' && p.key !== 'papas_burger' && /\bsin\b/.test(o)) v = parser.SIN_PAPAS;
+      if (v) {
+        if (what === 'size') pending.size = v; else pending.options[what] = v;
+        pending.missing = pending.missing.filter(x => x !== what);
+        changed = true;
+      }
+    }
+    let added = [];
+    if (out.pedido) {
+      const plan = this._readEdits(st, out.pedido);
+      let lines = plan.adds;
+      // La IA repitió el producto por el que se preguntaba ("1 Combo Triple Dog con papas gajo"):
+      // es la respuesta a la pregunta, no otro combo
+      if (stillPending) {
+        lines = lines.filter(l => {
+          if (l.key !== pending.key || !pending.missing.length) return true;
+          if (pending.missing.includes('size') && l.size && !l.sizeDefault && this._sizesFor(pending).some(sz => sz.nombre === l.size)) {
+            pending.size = l.size; pending.missing = pending.missing.filter(x => x !== 'size'); changed = true;
+          }
+          for (const [k, v] of Object.entries(l.options || {})) {
+            if (!pending.missing.includes(k)) continue;
+            if (k === 'papas' && v !== parser.SIN_PAPAS && !this._papasTypes().includes(v)) continue;
+            pending.options[k] = v; pending.missing = pending.missing.filter(x => x !== k); changed = true;
+          }
+          return false;
+        });
+      }
+      if (st.state === 'more') {
+        for (const l of lines) {
+          if (l.key === 'coca' && l.missing.includes('size') && parser.sizeAvailable(this._product('coca'), '600 ml')) { l.size = '600 ml'; l.missing = l.missing.filter(x => x !== 'size'); }
+        }
+      }
+      if (lines.length) {
+        added = lines.map(l => this._lineName(l));
+        this._take(st, lines);
+        changed = true;
+      }
+    }
+    if (gone.length) {
+      const names = this._join(gone.map(c => this._lineName(c)));
+      msgs.push(added.length ? `Listo, le cambio ${names} por ${this._join(added.map(n => `*${n}*`))} 👍` : `Listo, quité ${names} 👍`);
+      if (!added.length) this._decline(st, gone.map(c => c.key));
+      const papasNote = this._fixPapas(st);
+      if (papasNote) msgs.push(papasNote);
+    }
+    if (changed) {
+      st.fails = 0;
+      st.genericQty = null;
+      st.pendingNote = [...msgs, st.pendingNote].filter(Boolean).join('\n') || null;
+      await this._askPendingOrMore(chat, st);
+      return true;
     }
     if (out.respuesta) {
       st.fails = 0;
-      await this._say(chat, out.respuesta);
+      // Sigue faltando el dato: se le vuelve a preguntar después de contestarle
+      const again = stillPending ? `\n${this._questionFor(pending, st.asking.what, st)}` : '';
+      await this._say(chat, out.respuesta + again);
       return true;
     }
     return false;
@@ -513,7 +981,21 @@ class OrderBot {
     if (Date.now() - ts > 2 * MIN) return; // historial viejo
     const st = chat.pedidoBot || (chat.pedidoBot = { state: 'idle' });
     st.humanUntil = Date.now() + HUMAN_PAUSE_MS;
+    delete st.handoffAt; // ya lo atendió una persona
     this.wa._scheduleChatsSave();
+  }
+
+  /**
+   * Pasa el chat a una persona. El bot se calla unos minutos; si nadie del negocio contestó
+   * y el cliente vuelve a escribir, el bot regresa solo (antes el chat quedaba mudo para siempre).
+   */
+  async _handOff(chat, st, msg) {
+    if (!AFTER_ORDER_STATES.includes(st.state)) this._reset(st);
+    st.humanUntil = Date.now() + HANDOFF_PAUSE_MS;
+    st.handoffAt = Date.now();
+    this.wa.emit('order-bot-error', { jid: chat.jid });
+    await this._say(chat, msg);
+    this._touch(st);
   }
 
   // ── Mensajes del cliente ──────────────────────────────────────────────
@@ -537,7 +1019,7 @@ class OrderBot {
 
     // Fuera de horario: avisa el horario y manda el menú, pero NO levanta pedidos.
     // Los pedidos que ya estaban en curso siguen su flujo.
-    const enCurso = ['awaiting_shipping', 'confirm_order', 'ask_payment', 'ask_cash', 'done'].includes(st.state);
+    const enCurso = ['awaiting_shipping', 'confirm_order', 'ask_payment', 'ask_cash', 'await_receipt', 'done'].includes(st.state);
     if (!enCurso && this._config.respetarHorario !== false && !isOpenNow()) {
       const abre = nextOpeningText();
       try {
@@ -561,20 +1043,39 @@ class OrderBot {
     // Caducar conversaciones viejas
     const age = now - (st.updatedAt || 0);
     if (['ask_name', 'ordering', 'ask_option', 'more', 'ask_address'].includes(st.state) && age > CART_EXPIRE_MS) this._reset(st);
-    if (['awaiting_shipping', 'confirm_order', 'ask_payment', 'ask_cash'].includes(st.state) && age > WAITING_EXPIRE_MS) this._reset(st);
+    if (['awaiting_shipping', 'confirm_order', 'ask_payment', 'ask_cash', 'await_receipt'].includes(st.state) && age > WAITING_EXPIRE_MS) this._reset(st);
     if (st.state === 'done' && age > DONE_QUIET_MS) this._reset(st);
 
     const loc = m?.message?.locationMessage || m?.message?.liveLocationMessage || null;
+    // Fotos y documentos: solo interesa el comprobante de la transferencia; lo demás lo ve una persona
+    const mo = m?.message || {};
+    const media = mo.imageMessage || mo.documentMessage || null;
+    if (media) {
+      if (st.state === 'await_receipt' || (st.state === 'done' && st.receiptPending)) {
+        try { await this._onReceipt(chat, st); } catch (e) { console.error('[WA bot] Comprobante:', e.message); }
+        return this._touch(st);
+      }
+      if (!String(media.caption || '').trim()) return true;
+    }
+    // Notas de voz: el bot no las puede escuchar
+    if (mo.audioMessage) {
+      if (!['awaiting_shipping', 'done'].includes(st.state) && (!st.audioNoticeAt || now - st.audioNoticeAt > REMINDER_COOLDOWN_MS)) {
+        st.audioNoticeAt = now;
+        this.wa._scheduleChatsSave();
+        try { await this._say(chat, 'Disculpe 🙏 Por aquí no puedo escuchar audios. ¿Me lo escribe, por favor?'); } catch (e) { console.error('[WA bot] Aviso de audio:', e.message); }
+      }
+      return true;
+    }
+    if (mo.stickerMessage || mo.videoMessage || mo.contactMessage || mo.contactsArrayMessage || mo.reactionMessage || mo.pollCreationMessage || mo.pollCreationMessageV3) return true;
     // Con faltas de ortografía corregidas hacia el menú ("efetivo", "amburgesa"); el nombre y la dirección se dejan tal cual
     const t = ['ask_name', 'ask_address', 'ask_cash'].includes(st.state) ? parser.normalize(text) : parser.fixTypos(this.menu, parser.normalize(text));
     if (!t && !loc) return true; // stickers, audios… los ve Joel
 
     try {
       // Pedir a una persona
-      if (HUMAN_RE.test(t) && !['awaiting_shipping', 'done'].includes(st.state)) {
-        chat.botPaused = true;
-        await this._say(chat, 'Claro 🙌 En un momento le atiende una persona.');
-        return this._touch(st);
+      if ((HUMAN_RE.test(t) || HUMAN_RE.test(parser.normalize(text))) && !['awaiting_shipping', 'done'].includes(st.state)) {
+        await this._handOff(chat, st, 'Claro 🙌 En un momento le atiende una persona.');
+        return true;
       }
 
       // Horario / "¿dónde están?": solo servicio a domicilio (no se da la dirección del local)
@@ -608,7 +1109,16 @@ class OrderBot {
         case 'confirm_order': await this._onConfirm(chat, st, text, t); break;
         case 'ask_payment': await this._onPayment(chat, st, text, t); break;
         case 'ask_cash': await this._onCash(chat, st, text, t); break;
+        case 'await_receipt': await this._onAwaitReceipt(chat, st, text, t); break;
         case 'awaiting_shipping':
+          // El pedido ya está en Control de envíos: un cambio lo ajusta una persona
+          if (!st.changeAskedAt && (EDIT_HINT_RE.test(t) || parser.parseOrderText(this.menu, text).length)) {
+            st.changeAskedAt = now;
+            this.wa.emit('order-bot-error', { jid: chat.jid });
+            await this._savePayment(st, { waNeedsHuman: `El cliente quiere cambiar su pedido: "${String(text || '').replace(/<[^>]*>/g, '').slice(0, 120)}". Escríbale por WhatsApp.` });
+            await this._say(chat, 'Con gusto 🙌 Su pedido ya está en cocina; en un momento una persona le confirma el cambio.');
+            return this._touch(st);
+          }
           if (!st.lastReminderAt || now - st.lastReminderAt > REMINDER_COOLDOWN_MS) {
             st.lastReminderAt = now;
             await this._say(chat, 'Ya tenemos su pedido 🙌 En un momento le mando el total.');
@@ -675,9 +1185,15 @@ class OrderBot {
     st.cart = [];
     st.fails = 0;
     st.pendingNote = null;
-    const firstLines = parser.parseOrderText(this.menu, text);
+    st.declined = [];
+    st.orderNote = null;
+    // "una premium sin cebolla, sin papas": lo que dice que NO quiere no se anota
+    const plan = this._readEdits(st, text);
+    const firstLines = plan.adds;
+    if (plan.declined.length) this._decline(st, plan.declined.map(l => l.key));
     this._take(st, firstLines);
-    st.askBurger = this._isGenericBurger(st, parser.normalize(text), firstLines);
+    this._applyLooseNotes(st, plan);
+    st.askBurger = !plan.genericNeg.has('burger') && this._isGenericBurger(st, parser.normalize(text), firstLines);
 
     if (!st.name && !st.skipLookup) {
       const found = await this._lookupName(phone10FromJid(chat.jid));
@@ -690,11 +1206,15 @@ class OrderBot {
       return;
     }
     const first = st.name.split(' ')[0];
+    // Regresa de un "le paso con una persona" sin que nadie del negocio contestara
+    const waited = st.handoffAt && Date.now() - st.handoffAt < 3 * HOUR;
+    delete st.handoffAt;
+    const hola = waited ? `Disculpe la espera, ${first} 🙏 Con gusto le tomo su pedido.` : `¡Hola, ${first}! 👋`;
     if (st.cart.length) {
-      await this._say(chat, `¡Hola, ${first}! 👋`);
+      await this._say(chat, hola);
       await this._askPendingOrMore(chat, st);
     } else {
-      await this._say(chat, `¡Hola, ${first}! 👋 Le paso el menú 👇`);
+      await this._say(chat, waited ? `${hola} Le paso el menú 👇` : `¡Hola, ${first}! 👋 Le paso el menú 👇`);
       await this._askOrder(chat, st);
     }
   }
@@ -743,25 +1263,35 @@ class OrderBot {
 
   async _onOrdering(chat, st, text, t) {
     if (RESET_RE.test(t)) { st.cart = []; await this._say(chat, 'Listo, sin pedido 👍 Aquí estamos cuando guste.'); this._reset(st); return; }
-    if (YES_RE.test(t) && st.lastAsked && st.lastAsked.length) {
+    if ((YES_RE.test(t) || ACCEPT_ASKED_RE.test(t)) && st.lastAsked && st.lastAsked.length) {
       const asked = st.lastAsked; st.lastAsked = null;
       this._take(st, asked);
       return this._askPendingOrMore(chat, st);
     }
     if (/\b(menu|carta)\b/.test(t)) { await this._askOrder(chat, st); return; }
-    let lines = parser.parseOrderText(this.menu, text);
+    // "no quiero hamburguesa, un hot dog sin cebolla": lo negado no se anota; las indicaciones sí
+    const plan = this._readEdits(st, text);
+    const editMsgs = this._applyEdits(st, plan);
+    let lines = plan.adds;
+    const negOnly = !lines.length && (plan.declined.length > 0 || plan.genericNeg.size > 0);
     const fromAsked = this._linesFromLastAsked(st, text, t, lines);
     if (fromAsked) lines = fromAsked;
-    if (this._isGenericBurger(st, t, lines)) {
+    if (!plan.genericNeg.has('burger') && this._isGenericBurger(st, t, lines)) {
       if (lines.length) { st.fails = 0; this._take(st, lines); }
       const note = st.pendingNote ? st.pendingNote + '\n\n' : '';
       st.pendingNote = null;
       await this._say(chat, note + this._burgerListQuestion());
       return;
     }
-    if (!lines.length) lines = this._pickBurgerByWord(t);
+    if (!lines.length && !negOnly) lines = this._pickBurgerByWord(t);
     this._applyGenericQty(st, t, lines);
+    if (lines.length) editMsgs.push(...this._applyLooseNotes(st, plan));
+    if (editMsgs.length) st.pendingNote = [st.pendingNote, ...editMsgs].filter(Boolean).join('\n');
     if (!lines.length) {
+      if (negOnly) {
+        await this._say(chat, 'Va 👍 ¿Qué le gustaría pedir? 😊');
+        return;
+      }
       if (NO_RE.test(t) && !(st.cart || []).length) {
         await this._say(chat, 'Va 👍 Aquí estamos cuando guste.');
         this._reset(st);
@@ -815,8 +1345,7 @@ class OrderBot {
   async _notUnderstood(chat, st, msg) {
     st.fails = (st.fails || 0) + 1;
     if (st.fails >= 3) {
-      chat.botPaused = true;
-      await this._say(chat, 'Le paso con una persona para ayudarle 🙌 En un momento le responden.');
+      await this._handOff(chat, st, 'Le paso con una persona para ayudarle 🙌 En un momento le responden.');
       return;
     }
     await this._say(chat, st.fails === 2 ? `${msg}\nSi prefiere, escriba *asesor*.` : msg);
@@ -827,9 +1356,13 @@ class OrderBot {
     for (const l of lines) {
       // Sumar a un renglón igual ya completo
       const same = st.cart.find(c => c.key === l.key && c.size === l.size && !c.missing.length && !l.missing.length
-        && JSON.stringify(c.options) === JSON.stringify(l.options));
+        && (c.nota || '') === (l.nota || '') && JSON.stringify(c.options) === JSON.stringify(l.options));
       if (same) same.qty += l.qty;
-      else st.cart.push({ key: l.key, qty: l.qty, size: l.size, options: { ...l.options }, missing: [...l.missing] });
+      else {
+        const line = { key: l.key, qty: l.qty, size: l.size, options: { ...l.options }, missing: [...l.missing] };
+        if (l.nota) line.nota = l.nota; // "sin cebolla"
+        st.cart.push(line);
+      }
     }
   }
 
@@ -910,6 +1443,17 @@ class OrderBot {
     const line = st.cart[idx];
     if (!line) return this._askPendingOrMore(chat, st);
     const p = this._product(line.key);
+    if (this._wantsCancelAll(t)) return this._cancelAll(chat, st);
+    // "que sean 2", "mejor dos": la cantidad del producto por el que se pregunta
+    const qtyOnly = QTY_ONLY_RE.exec(t);
+    if (qtyOnly) {
+      line.qty = Number(qtyOnly[1]) || QTY_WORDS[qtyOnly[1]] || line.qty;
+      const papasNote = this._fixPapas(st);
+      st.pendingNote = [`Listo, ${line.qty} ${this._lineName(line)} 👍`, papasNote].filter(Boolean).join('\n');
+      return this._askPendingOrMore(chat, st);
+    }
+    // En vez de contestar puede estar cambiando de idea: "el combo amigos", "ese no", "y una coca"
+    if (await this._optionEdit(chat, st, text, t, line, p, what)) return;
     let value = null;
     const num = /^\s*([1-9])\s*$/.exec(t);
     // Papas sin tamaño + hay burger: "para la burger" → papas complemento de $25
@@ -1040,9 +1584,19 @@ class OrderBot {
         await this._say(chat, `${this._noHayPapas(noHay, null)}${hay.length ? ` (sí hay ${this._tiposTexto(hay)})` : ''} ${this._questionFor(line, what, st)}`);
         return;
       }
+      // "bbq" a secas: falta saber cuál de las dos
+      if (what === 'salsa' && /\bbbq\b/.test(t)) {
+        await this._say(chat, '¿La BBQ *dulce* o *picante*?');
+        return;
+      }
+      // Las reglas no lo entendieron: que lo lea la IA antes de repetir la pregunta
       st.optionFails = (st.optionFails || 0) + 1;
-      if (st.optionFails >= 3) { chat.botPaused = true; await this._say(chat, 'Le paso con una persona para ayudarle 🙌'); return; }
-      await this._say(chat, `Perdón, no le entendí 😅 ${this._questionFor(line, what, st)}`);
+      if (st.optionFails <= 3 && await this._tryAI(chat, st, text)) return;
+      if (st.optionFails >= 3) { await this._handOff(chat, st, 'Le paso con una persona para ayudarle 🙌 En un momento le responden.'); return; }
+      const q = this._questionFor(line, what, st);
+      await this._say(chat, st.optionFails === 1
+        ? `Perdón, no le entendí 😅 ${q}`
+        : `Disculpe 🙏 Solo me falta ese dato de su ${p.nombre}. ${q}\nSi prefiere otro producto, dígame cuál y se lo cambio.`);
       return;
     }
     if (what === 'size') line.size = value; else line.options[what] = value;
@@ -1067,8 +1621,9 @@ class OrderBot {
   _suggestions(st) {
     const keys = new Set((st.cart || []).map(c => c.key));
     const tipos = new Set((st.cart || []).map(c => this._product(c.key)?.tipo));
+    const declined = new Set(st.declined || []);
     return (this.menu.sugerencias || []).filter(s => {
-      if (keys.has(s.key)) return false;
+      if (keys.has(s.key) || declined.has(s.key)) return false;
       // Oculto en la web (el producto o ese tamaño): no se ofrece
       const p = this._product(s.key);
       if (!parser.isAvailable(p) || (s.tamano && !parser.sizeAvailable(p, s.tamano))) return false;
@@ -1101,22 +1656,20 @@ class OrderBot {
   }
 
   _moreQuestion(st) {
-    const sugs = this._suggestions(st);
-    st.sugs = sugs.map(s => s.key);
+    // Las sugerencias se ofrecen una vez por pedido; después solo "¿Algo más?"
+    const sugs = st.sugsShown ? [] : this._suggestions(st);
+    if (!st.sugsShown) st.sugs = sugs.map(s => s.key);
+    st.sugsShown = true;
     const offer = sugs.map(s => `${s.texto} (${s.prefijo || ''}${fmt(this._price(s.key, s.tamano))})`);
     const list = offer.length > 1 ? `${offer.slice(0, -1).join(', ')} o ${offer[offer.length - 1]}` : (offer[0] || '');
     // Repite en corto lo que lleva, para que el cliente vea que se le entendió bien
-    const llevo = this._priced(st).map(l => `${l.quantity} ${l.name}`).join(', ');
-    return `Anotado ✅ ${llevo} — *${fmt(this._subtotal(st))}*\n¿Algo más?${list ? ` Tenemos ${list} 😋` : ''}${this._papasOffer(st)}`;
+    const llevo = this._priced(st).map(l => `${l.quantity} ${l.name}${l.nota ? ` (${l.nota})` : ''}`).join(', ');
+    const nota = st.orderNote ? `\n📝 ${st.orderNote}` : '';
+    return `Anotado ✅ ${llevo} — *${fmt(this._subtotal(st))}*${nota}\n¿Algo más?${list ? ` Tenemos ${list} 😋` : ''}${this._papasOffer(st)}`;
   }
 
   async _onMore(chat, st, text, t) {
-    if (RESET_RE.test(t)) {
-      st.cart = [];
-      st.state = 'ordering';
-      await this._say(chat, 'Listo, borré su pedido 👍 ¿Qué le gustaría pedir?');
-      return;
-    }
+    if (this._wantsCancelAll(t)) return this._cancelAll(chat, st);
     // Números de las sugerencias: "1", "1 y 2", "1,3"
     if (/^\s*[1-4](\s*(,|y|\s)\s*[1-4])*\s*$/.test(t)) {
       const picks = [...new Set(t.match(/[1-4]/g).map(Number))];
@@ -1136,27 +1689,54 @@ class OrderBot {
       st.fails = 0;
       return this._askPendingOrMore(chat, st);
     }
-    if (YES_RE.test(t) && st.lastAsked && st.lastAsked.length) {
+    if ((YES_RE.test(t) || ACCEPT_ASKED_RE.test(t)) && st.lastAsked && st.lastAsked.length) {
       const asked = st.lastAsked; st.lastAsked = null;
       this._take(st, asked);
       return this._askPendingOrMore(chat, st);
     }
-    let lines = parser.parseOrderText(this.menu, text);
+    // Además de agregar, puede estar corrigiendo: "quita los aros", "mejor una bbq", "sin cebolla"
+    const plan = this._readEdits(st, text);
+    // "borra mi pedido" / "cancela" sin decir qué producto: se borra todo
+    if (RESET_RE.test(t) && !plan.removes.length && !plan.adds.length && !plan.ambiguous) {
+      st.cart = [];
+      st.state = 'ordering';
+      st.orderNote = null;
+      await this._say(chat, 'Listo, borré su pedido 👍 ¿Qué le gustaría pedir?');
+      return;
+    }
+    this._inferSwap(st, plan);
+    const editMsgs = [...this._applyEdits(st, plan), ...this._applyLooseNotes(st, plan)];
+    if (plan.swapNote) editMsgs.unshift(plan.swapNote);
+    if (plan.swapped && plan.adds.length) editMsgs.unshift(`Listo, le cambio ${plan.swapped.from} por ${this._join(plan.adds.map(l => `*${this._lineName(l)}*`))} 👍`);
+    if (editMsgs.length) st.pendingNote = [st.pendingNote, ...editMsgs].filter(Boolean).join('\n');
+    let lines = plan.adds;
+    // Solo corrigió (quitó algo, cambió la cantidad o dejó una indicación): se le muestra cómo quedó
+    if (!lines.length && plan.changed) {
+      st.fails = 0;
+      return this._askPendingOrMore(chat, st);
+    }
+    if (!lines.length && plan.ambiguous) {
+      const cuales = st.cart.filter(c => this._product(c.key)?.tipo === plan.ambiguous).map(c => `*${this._lineName(c)}*`);
+      await this._say(chat, `¿Cuál le quito? ${cuales.join(' o ')}`);
+      return;
+    }
+    // Rechazó algo que no tenía anotado ("no quiero papas", "sin aros")
+    const negOnly = !lines.length && (plan.declined.length > 0 || plan.genericNeg.size > 0);
     const fromAsked = this._linesFromLastAsked(st, text, t, lines);
     if (fromAsked) lines = fromAsked;
-    if (this._isGenericBurger(st, t, lines)) {
+    if (!negOnly && !plan.genericNeg.has('burger') && this._isGenericBurger(st, t, lines)) {
       if (lines.length) { st.fails = 0; this._take(st, lines); }
       const note = st.pendingNote ? st.pendingNote + '\n\n' : '';
       st.pendingNote = null;
       await this._say(chat, note + this._burgerListQuestion());
       return;
     }
-    if (!lines.length && st.papasOffer !== 'complemento') lines = this._pickBurgerByWord(t);
+    if (!lines.length && !negOnly && st.papasOffer !== 'complemento') lines = this._pickBurgerByWord(t);
     this._applyGenericQty(st, t, lines);
     // Se ofrecieron papas para su hamburguesa/hot dog: "sí", "gajo", "francesas"
     const soloPapasSinTamano = lines.length === 1 && lines[0].key === 'papas' && lines[0].missing.includes('size')
       && !/(aparte|orden|suelta|sola|separad)/.test(t);
-    if ((!lines.length || soloPapasSinTamano) && st.papasOffer === 'complemento') {
+    if (!negOnly && (!lines.length || soloPapasSinTamano) && st.papasOffer === 'complemento') {
       let tipoPapas = parser.resolveOption(this.menu, 'papas', t);
       if (tipoPapas || soloPapasSinTamano || (YES_RE.test(t) && !(st.lastAsked && st.lastAsked.length))) {
         // La oferta ya decía cuál hay: si solo queda un tipo, es ese
@@ -1180,7 +1760,14 @@ class OrderBot {
       this._take(st, lines);
       return this._askPendingOrMore(chat, st);
     }
-    if (NO_RE.test(t)) {
+    // "no quiero papas" rechaza las papas, no dice que ya terminó (salvo "no, es todo, sin papas")
+    const esTodo = /\b(?:es todo|seria todo|nada mas|nadamas|solo eso|asi esta bien|ya es todo)\b/.test(t);
+    if (negOnly && !esTodo) {
+      const que = this._join(plan.declined.map(l => ((l.key === 'papas' || l.key === 'papas_burger') ? 'papas' : String(this._product(l.key)?.nombre || '').toLowerCase())));
+      await this._say(chat, `Va${que ? `, sin ${que}` : ''} 👍 ¿Algo más, o es todo?`);
+      return;
+    }
+    if (NO_RE.test(t) || esTodo) {
       st.state = 'ask_address';
       const known = st.address ? `\nO escriba *misma* si es en ${st.address}` : '';
       await this._say(chat, `Perfecto 👍 ¿Me comparte su ubicación 📍 o su dirección con una referencia?${known}`);
@@ -1204,6 +1791,10 @@ class OrderBot {
       const t = parser.normalize(text);
       if (st.address && /^(misma|la misma|igual|la de siempre|misma direccion)\b/.test(t)) {
         address = st.address;
+      } else if (!ADDRESS_WORD_RE.test(t) && this._looksLikeOrderEdit(st, text, t)) {
+        // "ah, y una coca" / "quita los aros": sigue cambiando el pedido
+        st.state = 'more';
+        return this._onMore(chat, st, text, parser.fixTypos(this.menu, t));
       } else {
         address = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
         if (address.length < 8 || !/[a-zA-ZáéíóúñÁÉÍÓÚÑ]/.test(address)) {
@@ -1235,6 +1826,19 @@ class OrderBot {
     this._ensureWatcher();
   }
 
+  /** En el paso de la dirección: ¿el mensaje habla de productos en vez de dar la dirección? */
+  _looksLikeOrderEdit(st, text, t) {
+    if (this._wantsCancelAll(t)) return true;
+    const plan = this._readEdits(st, text);
+    if (plan.adds.length || plan.removes.length || plan.sets.length || plan.declined.length) return true;
+    return EDIT_HINT_RE.test(t) && !/\d/.test(t) && t.length < 40;
+  }
+
+  /** Notas generales del pedido para la cocina, con la indicación del cliente si dejó alguna. */
+  _orderNotes(st, text) {
+    return `Pedido por WhatsApp (bot) · ${text}${st.orderNote ? ` · Indicación del cliente: ${st.orderNote}` : ''}`;
+  }
+
   async _createOrder(chat, st) {
     const priced = this._priced(st);
     const subtotal = priced.reduce((s, l) => s + l.price, 0);
@@ -1246,7 +1850,7 @@ class OrderBot {
         unitPrice: l.unitPrice,
         price: l.price,
         customizations: [l.detalle, ...l.extras].filter(Boolean).join(' · '),
-        specifications: '',
+        specifications: l.nota || '', // indicación del cliente ("sin cebolla"); la cocina la ve resaltada
       };
       if (l.productId != null) { item.id = l.productId; item.productId = l.productId; }
       return item;
@@ -1263,7 +1867,7 @@ class OrderBot {
       subtotalAfterDiscount: subtotal,
       deliveryFee: 0,
       total: subtotal,
-      notes: 'Pedido por WhatsApp (bot) · envío por confirmar',
+      notes: this._orderNotes(st, 'envío por confirmar'),
       deliveryType: 'delivery',
       paymentMethod: 'Por confirmar',
       discountAmount: 0,
@@ -1289,8 +1893,84 @@ class OrderBot {
   }
 
   // ── Método de pago ────────────────────────────────────────────────────
-  _transferText() {
-    return String(this._config.transferencia || this.menu.transferencia || '').trim();
+  /**
+   * Datos para transferencia. En data/wa-order-bot.json:
+   *   "transferencia": { "cuenta": "…", "titular": "…", "banco": "…" }
+   * (también se acepta un texto libre, que se manda en un solo mensaje).
+   */
+  _transferData() {
+    const raw = this._config.transferencia || this.menu.transferencia || '';
+    if (raw && typeof raw === 'object') {
+      const clean = (x) => String(x || '').replace(/<[^>]*>/g, '').trim().slice(0, 120);
+      let cuenta = clean(raw.cuenta || raw.clabe);
+      if (/^[\d\s-]+$/.test(cuenta)) cuenta = cuenta.replace(/\D/g, ''); // sin espacios: se pega directo en la app del banco
+      const d = { cuenta, titular: clean(raw.titular || raw.nombre), banco: clean(raw.banco) };
+      return (d.cuenta || d.titular || d.banco) ? d : null;
+    }
+    const texto = String(raw).trim();
+    return texto ? { texto } : null;
+  }
+
+  /** Manda los datos para transferir, cada uno en su propio mensaje para que el cliente los pueda copiar. */
+  async _sendTransferData(chat, st, datos) {
+    if (datos.texto) {
+      await this._say(chat, `Perfecto 👍 Estos son los datos para su transferencia de *${fmt(st.total)}*:`);
+      await this._say(chat, datos.texto);
+    } else {
+      const digits = datos.cuenta.replace(/\D/g, '').length;
+      const partes = [];
+      if (datos.cuenta) partes.push(digits === 18 ? 'la *CLABE*' : (digits === 16 ? 'el *número de tarjeta*' : 'el *número de cuenta*'));
+      if (datos.titular) partes.push('el *nombre*');
+      if (datos.banco) partes.push('el *banco*');
+      await this._say(chat, `Perfecto 👍 Para su transferencia de *${fmt(st.total)}* le mando por separado ${this._join(partes)}, para que los pueda copiar 👇`);
+      for (const v of [datos.cuenta, datos.titular, datos.banco]) if (v) await this._say(chat, v);
+    }
+    await this._say(chat, 'Cuando la haga, mándeme por favor la *foto de su comprobante* por aquí 📸');
+  }
+
+  /** Esperando la foto del comprobante: el cliente escribió en vez de mandarla. */
+  async _onAwaitReceipt(chat, st, text, t) {
+    if (CASH_RE.test(t)) {
+      st.state = 'ask_cash';
+      await this._say(chat, `Claro, lo dejamos en efectivo 👍 ¿Con cuánto va a pagar? Para llevarle su cambio 💵 (su total es ${fmt(st.total)})`);
+      return;
+    }
+    const datos = this._transferData();
+    if (datos && TRANSFER_AGAIN_RE.test(t)) { await this._sendTransferData(chat, st, datos); return; }
+    if (RECEIPT_WAIT_RE.test(t)) {
+      if (!st.receiptWaitSaid) { st.receiptWaitSaid = true; await this._say(chat, 'Sin problema, aquí la espero 🙌'); }
+      return;
+    }
+    if (PAID_RE.test(t)) {
+      st.receiptNudges = (st.receiptNudges || 0) + 1;
+      if (st.receiptNudges >= 2) {
+        // Dice que ya pagó y no manda la foto: lo revisa una persona, sin detener el pedido
+        st.receiptPending = true;
+        this.wa.emit('order-bot-error', { jid: chat.jid });
+        await this._savePayment(st, { waNeedsHuman: 'Dice que ya transfirió y no mandó la foto del comprobante. Revise su banco.' });
+        return this._finish(chat, st, 'De acuerdo 🙌 En cuanto veamos su transferencia queda confirmado.\n');
+      }
+      await this._say(chat, '¡Gracias! 🙌 Mándeme por favor la *foto del comprobante* para confirmar su pago 📸');
+      return;
+    }
+    const now = Date.now();
+    if (!st.receiptReminderAt || now - st.receiptReminderAt > REMINDER_COOLDOWN_MS) {
+      st.receiptReminderAt = now;
+      await this._say(chat, 'Aquí espero la *foto de su comprobante* 📸 Si prefiere pagar en *efectivo*, dígame y lo cambio.');
+    }
+  }
+
+  /** Llegó la foto (o el PDF) del comprobante. El pago lo confirma una persona en su banco. */
+  async _onReceipt(chat, st) {
+    const waiting = st.state === 'await_receipt';
+    st.receiptPending = false;
+    st.paymentText = 'Transferencia (comprobante enviado)';
+    await this._savePayment(st, {
+      waReceiptAt: new Date(),
+      notes: this._orderNotes(st, 'Pago: Transferencia (mandó comprobante 📸, revíselo en WhatsApp)'),
+    });
+    await this._say(chat, '¡Comprobante recibido! ✅ Muchas gracias 🙌');
+    if (waiting) await this._finish(chat, st);
   }
 
   async _savePayment(st, data) {
@@ -1352,22 +2032,27 @@ class OrderBot {
       return;
     }
     if (CARD_RE.test(t)) {
-      await this._savePayment(st, { paymentMethod: 'Tarjeta', notes: 'Pedido por WhatsApp (bot) · Pago: Tarjeta' });
+      await this._savePayment(st, { paymentMethod: 'Tarjeta', notes: this._orderNotes(st, 'Pago: Tarjeta') });
       st.paymentText = 'Tarjeta al recibir';
       return this._finish(chat, st, 'Perfecto, pago con tarjeta al recibir 💳\n');
     }
     if (TRANSFER_RE.test(t)) {
-      const datos = this._transferText();
-      await this._savePayment(st, { paymentMethod: 'Transferencia', notes: 'Pedido por WhatsApp (bot) · Pago: Transferencia (esperando comprobante)' });
+      const datos = this._transferData();
+      await this._savePayment(st, { paymentMethod: 'Transferencia', notes: this._orderNotes(st, 'Pago: Transferencia (esperando comprobante)') });
       st.paymentText = 'Transferencia';
       if (datos) {
-        await this._say(chat, `Perfecto 👍 Estos son los datos para transferencia:\n${datos}\n\nMonto: *${fmt(st.total)}*\nPor favor mándenos su comprobante a este mismo número 🙏`);
-        return this._finish(chat, st);
+        // El ticket se manda cuando llega la foto del comprobante
+        await this._sendTransferData(chat, st, datos);
+        st.state = 'await_receipt';
+        st.receiptNudges = 0;
+        st.receiptReminderAt = Date.now();
+        return;
       }
-      await this._say(chat, `Perfecto 👍 En un momento le pasamos los datos para transferencia. Monto: *${fmt(st.total)}*\nPor favor mándenos su comprobante a este mismo número 🙏`);
+      await this._say(chat, `Perfecto 👍 En un momento le pasamos los datos para transferencia. Monto: *${fmt(st.total)}*\nPor favor mándenos la foto de su comprobante a este mismo número 🙏`);
       this.wa.emit('order-bot-error', { jid: chat.jid });
       await this._savePayment(st, { waNeedsHuman: 'Falta mandarle al cliente los datos para la transferencia.' });
       await this._finish(chat, st);
+      st.receiptPending = true;
       st.humanUntil = Date.now() + 3 * HOUR; // los datos se mandan a mano
       return;
     }
@@ -1395,11 +2080,32 @@ class OrderBot {
       paymentMethod: 'Efectivo',
       cashAmount: String(amount),
       changeAmount: change.toFixed(2),
-      notes: `Pedido por WhatsApp (bot) · Pago: $${amount} | Cambio: $${change.toFixed(2)}`,
+      notes: this._orderNotes(st, `Pago: $${amount} | Cambio: $${change.toFixed(2)}`),
     });
     st.paymentText = change > 0 ? `Efectivo (paga con ${fmt(amount)}, cambio ${fmt(change)})` : 'Efectivo (pago exacto)';
     const prefix = change > 0 ? `Perfecto 👍 Le llevamos *${fmt(change)}* de cambio.\n` : 'Perfecto 👍 Pago exacto.\n';
     return this._finish(chat, st, prefix);
+  }
+
+  /**
+   * La versión anterior dejaba el chat en pausa para siempre al pasarlo a una persona.
+   * Si la pausa la puso el bot (hay un "le paso con una persona" suyo en el chat), se quita.
+   * Las pausas puestas a mano desde el panel (botPausedManual) no se tocan.
+   */
+  _unpauseOldHandoffs() {
+    let n = 0;
+    for (const chat of Object.values(this.wa._chats || {})) {
+      if (!chat || !chat.botPaused || chat.botPausedManual) continue;
+      const byBot = (chat.messages || []).some(x => x && x.fromMe && x.bot && HANDOFF_TEXT_RE.test(String(x.text || '')));
+      if (!byBot) continue;
+      chat.botPaused = false;
+      if (chat.pedidoBot) this._reset(chat.pedidoBot);
+      n++;
+    }
+    if (n) {
+      console.log(`[WA bot] ${n} chat(s) salieron de la pausa que dejó el bot al pasarlos a una persona`);
+      this.wa._scheduleChatsSave();
+    }
   }
 
   // ── Vigilar pedidos esperando costo de envío ─────────────────────────
@@ -1410,6 +2116,7 @@ class OrderBot {
   }
 
   start() {
+    this._unpauseOldHandoffs();
     // Reanudar vigilancia de pedidos pendientes tras reiniciar el servidor
     const pending = Object.values(this.wa._chats || {}).some(c => c.pedidoBot && c.pedidoBot.state === 'awaiting_shipping');
     if (pending) this._ensureWatcher();
@@ -1437,7 +2144,7 @@ class OrderBot {
         const subtotal = Number(order.subtotal || 0);
         const total = Number(order.total) > 0 ? Number(order.total) : subtotal + fee;
         const rows = (Array.isArray(order.items) ? order.items : [])
-          .map(it => `• ${Number(it.quantity || 1)} ${it.name} — ${fmt(it.price)}`);
+          .map(it => `• ${Number(it.quantity || 1)} ${it.name}${it.specifications ? ` (${it.specifications})` : ''} — ${fmt(it.price)}`);
         rows.push(`• Envío — ${fee > 0 ? fmt(fee) : 'gratis 🎉'}`);
         st.ticket = { rows: rows.slice(0, -1), fee, orderNumber: order.orderNumber || '' };
         const msg = `Su pedido 🧾\n${rows.join('\n')}\n\nEl total de su pedido es *${fmt(total)}* (${fee > 0 ? `${fmt(fee)} de envío` : 'envío gratis'}).\n¿Confirmamos su pedido? 😊`;
