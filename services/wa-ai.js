@@ -33,7 +33,7 @@ const { spawn } = require('child_process');
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const CLAUDE_MODEL = 'haiku';
 const GEMINI_TIMEOUT_MS = 9000;
-const CLAUDE_TIMEOUT_MS = 20000;      // arrancar Claude Code tarda unos segundos
+const CLAUDE_TIMEOUT_MS = 12000;      // si tarda más, el bot contesta con sus reglas para no dejar esperando
 const CLAUDE_MAX_PARALLEL = 2;
 const CLAUDE_MAX_QUEUE = 6;
 const MAX_PER_CHAT_PER_HOUR = 25;
@@ -225,10 +225,15 @@ async function askClaude(systemPrompt, userText) {
     '--tools', '',
     '--strict-mcp-config',
     '--no-session-persistence',
+    // Sin los ajustes, plugins ni hooks de esta computadora: así abre en 1 o 2 s en vez de 20 o más
+    '--setting-sources=',
   ];
   // Sin claves de API heredadas: debe usar la sesión de la cuenta, no otra credencial
   const childEnv = { ...process.env };
   for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT']) delete childEnv[k];
+  // Cada llamada abre el programa desde cero: que no busque actualizaciones ni mande telemetría
+  childEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';
+  childEnv.DISABLE_AUTOUPDATER = '1';
 
   try {
     return await new Promise((resolve) => {
