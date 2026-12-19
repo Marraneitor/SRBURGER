@@ -2656,12 +2656,15 @@ class OrderBot {
     const subtotal = priced.reduce((s, l) => s + l.price, 0);
     const phone10 = phone10FromJid(chat.jid);
     const items = priced.map(l => {
+      // Control de envíos pinta una fila por dato ("dato · dato") y con un solo dato no pinta nada.
+      // Pasa con un combo sin papas que elegir (ej. salchipapas en vez de papas): va pieza por pieza.
+      const datos = [l.detalle, ...l.extras].filter(Boolean);
       const item = {
         name: l.name,
         quantity: l.quantity,
         unitPrice: l.unitPrice,
         price: l.price,
-        customizations: [l.detalle, ...l.extras].filter(Boolean).join(' · '),
+        customizations: (datos.length === 1 && l.detalle.includes(' + ') ? l.detalle.split(' + ') : datos).join(' · '),
         // Cambios del combo (con lo que se cobra de más) e indicación del cliente ("sin cebolla"); la cocina lo ve resaltado
         specifications: [
           l.cambiosPrecio.map(x => (l.quantity > 1 && /\+\$/.test(x) ? `${x} c/u` : x)).join(', '),
