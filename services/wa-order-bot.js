@@ -17,6 +17,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const parser = require('./wa-order-parser');
+const ai = require('./wa-ai');
 const store = require('./wa-firestore');
 const { loadLiveMenu } = require('./wa-live-menu');
 
@@ -78,6 +79,10 @@ function nextOpeningText(date = new Date()) {
   }
   return '';
 }
+
+const GENERIC_BURGER_RE = /\b(hamburguesas?|hamburgesas?|amburguesas?|burgers?|burguers?)\b/;
+const QTY_WORDS = { un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6 };
+const HAS_QTY_RE = /\b(\d{1,2}|una?|uno|dos|tres|cuatro|cinco|seis)\b/;
 
 const COMPLEMENT_ANSWER_RE = /(burger|hamburguesa|hot ?dog|complemento|25|para (la|mi|el|las|mis|los))/;
 
@@ -226,6 +231,108 @@ class OrderBot {
   }
 
   /** Preguntas: "¿qué trae la premium?", "¿traen papas?", "¿cuánto cuesta el combo duo?" */
+  // ── "Una hamburguesa" sin decir cuál ───────────────────────────────────
+  /** Lista de hamburguesas disponibles con precio, para preguntar de cuál. */
+  _burgerListQuestion() {
+    const rows = this.menu.productos
+      .filter(p => p.tipo === 'burger' && parser.isAvailable(p))
+      .map(p => `• *${p.nombre.replace(/^Hamburguesa\s+/i, '')}* ${fmt(p.precio)}`);
+    return `Con gusto 🍔 ¿De cuál hamburguesa le gustaría?\n${rows.join('\n')}`;
+  }
+
+  /** ¿Pidió "hamburguesa(s)" en general, sin que se reconociera ninguna del menú? Guarda la cantidad. */
+  _isGenericBurger(st, t, lines) {
+    if (!GENERIC_BURGER_RE.test(t)) return false;
+    if (lines.some(l => this._product(l.key)?.tipo === 'burger')) return false;
+    const qm = new RegExp(HAS_QTY_RE.source + '\\s+(?:de\\s+)?(?:las\\s+|los\\s+)?' + GENERIC_BURGER_RE.source.replace(/^\\b/, '')).exec(t);
+    const qty = qm ? (Number(qm[1]) || QTY_WORDS[qm[1]] || 1) : 1;
+    st.genericQty = qty > 1 ? qty : null;
+    return true;
+  }
+
+  /** "2 hamburguesas" → "premium": la cantidad dicha antes aplica a la que eligió. */
+  _applyGenericQty(st, t, lines) {
+    if (!lines.length) return;
+    const qty = st.genericQty;
+    st.genericQty = null;
+    if (!qty || lines.length !== 1 || HAS_QTY_RE.test(t)) return;
+    if (this._product(lines[0].key)?.tipo === 'burger') lines[0].qty = qty;
+  }
+
+  /**
+   * Tras preguntar "¿de cuál hamburguesa?", acepta el nombre corto ("bbq", "la guacamole").
+   * Devuelve renglones solo si el texto apunta a UNA hamburguesa.
+   */
+  _pickBurgerByWord(t) {
+    const words = new Set(t.split(/\s+/).filter(w => w.length >= 3));
+    const hits = this.menu.productos.filter(p => p.tipo === 'burger' && parser.isAvailable(p)
+      && parser.normalize(p.nombre).split(/\s+/).some(w => w.length >= 3 && !/^(hamburguesa|burger)$/.test(w) && words.has(w)));
+    if (hits.length !== 1) return [];
+    const qm = HAS_QTY_RE.exec(t);
+    return [{ key: hits[0].key, qty: qm ? (Number(qm[1]) || QTY_WORDS[qm[1]] || 1) : 1, size: null, options: {}, missing: [] }];
+  }
+
+  // ── IA: interpreta lo que las reglas no entendieron ────────────────────
+  _menuTextForAI() {
+    const rows = [];
+    for (const p of this.menu.productos) {
+      if (!parser.isAvailable(p)) continue;
+      const price = p.tamanos && p.tamanos.length
+        ? p.tamanos.filter(x => !x._ocultoWeb).map(x => `${x.nombre} ${fmt(x.precio)}`).join(' / ')
+        : fmt(p.precio);
+      const opts = (p.opciones || []).map(o => {
+        const op = this.menu.opciones[o];
+        return op ? `${op.etiqueta.toLowerCase()}: ${Object.keys(op.valores).join(' o ')}` : '';
+      }).filter(Boolean).join('; ');
+      const desc = p.descripcion || p.detalle || '';
+      const nota = p.key === 'papas_burger' ? ' (solo como complemento de hamburguesa u hot dog)' : '';
+      rows.push(`- [${p.tipo}] ${p.nombre}${nota}: ${price}${opts ? ` | elegir ${opts}` : ''}${desc ? ` | ${String(desc).slice(0, 160)}` : ''}`);
+    }
+    return rows.join('\n');
+  }
+
+  /**
+   * Pide a la IA que interprete el mensaje. Devuelve true si ya se contestó al cliente
+   * (se anotó algo o se mandó una respuesta), false si hay que seguir con las reglas.
+   */
+  async _tryAI(chat, st, text) {
+    if (!ai.isEnabled()) return false;
+    const cart = this._priced(st).map(l => `${l.quantity} ${l.name}`).join(', ');
+    const out = await ai.interpret({
+      jid: chat.jid,
+      text,
+      negocio: this.menu.negocio,
+      menuText: this._menuTextForAI(),
+      rulesText: `- ${this._papasRule().replace(/[*🍟]/g, '').replace(/\n/g, '\n- ')}`,
+      scheduleText: SCHEDULE_TEXT,
+      cartText: cart,
+      stateText: st.state === 'more' ? 'ya tiene productos anotados; se le preguntó si desea agregar algo más' : 'se le pidió que diga qué quiere pedir',
+      history: (chat.messages || []).filter(m => m.text).slice(-9, -1),
+    });
+    if (!out) return false;
+    if (out.pedido) {
+      const lines = parser.parseOrderText(this.menu, out.pedido);
+      if (lines.length) {
+        if (st.state === 'more') {
+          for (const l of lines) {
+            if (l.key === 'coca' && l.missing.includes('size')) { l.size = '600 ml'; l.missing = l.missing.filter(x => x !== 'size'); }
+          }
+        }
+        st.fails = 0;
+        st.genericQty = null;
+        this._take(st, lines);
+        await this._askPendingOrMore(chat, st);
+        return true;
+      }
+    }
+    if (out.respuesta) {
+      st.fails = 0;
+      await this._say(chat, out.respuesta);
+      return true;
+    }
+    return false;
+  }
+
   async _maybeAnswer(chat, st, text, t) {
     const isQuestion = /\?/.test(String(text || '')) || QUESTION_RE.test(t);
     if (!isQuestion || ORDER_VERB_RE.test(t)) return false;
@@ -465,7 +572,9 @@ class OrderBot {
     st.cart = [];
     st.fails = 0;
     st.pendingNote = null;
-    this._take(st, parser.parseOrderText(this.menu, text));
+    const firstLines = parser.parseOrderText(this.menu, text);
+    this._take(st, firstLines);
+    st.askBurger = this._isGenericBurger(st, parser.normalize(text), firstLines);
 
     if (!st.name && !st.skipLookup) {
       const found = await this._lookupName(phone10FromJid(chat.jid));
@@ -492,6 +601,11 @@ class OrderBot {
     st.state = 'ordering';
     const note = st.pendingNote ? st.pendingNote + '\n\n' : '';
     st.pendingNote = null;
+    if (st.askBurger) {
+      st.askBurger = false;
+      await this._say(chat, note + this._burgerListQuestion());
+      return;
+    }
     await this._say(chat, note + '¿Qué le gustaría pedir? 😋\nPuede escribirlo así: _1 Premium con papas_');
   }
 
@@ -500,6 +614,11 @@ class OrderBot {
     if (lines.length) {
       this._take(st, lines);
       await this._say(chat, '¡Anotado! 📝 ¿A nombre de quién?');
+      return;
+    }
+    if (this._isGenericBurger(st, parser.normalize(text), lines)) {
+      st.askBurger = true;
+      await this._say(chat, 'Claro 🍔 Primero, ¿me regala su nombre?');
       return;
     }
     const name = cleanName(text);
@@ -530,12 +649,22 @@ class OrderBot {
     let lines = parser.parseOrderText(this.menu, text);
     const fromAsked = this._linesFromLastAsked(st, text, t, lines);
     if (fromAsked) lines = fromAsked;
+    if (this._isGenericBurger(st, t, lines)) {
+      if (lines.length) { st.fails = 0; this._take(st, lines); }
+      const note = st.pendingNote ? st.pendingNote + '\n\n' : '';
+      st.pendingNote = null;
+      await this._say(chat, note + this._burgerListQuestion());
+      return;
+    }
+    if (!lines.length) lines = this._pickBurgerByWord(t);
+    this._applyGenericQty(st, t, lines);
     if (!lines.length) {
       if (NO_RE.test(t) && !(st.cart || []).length) {
         await this._say(chat, 'Va 👍 Aquí estamos cuando guste.');
         this._reset(st);
         return;
       }
+      if (await this._tryAI(chat, st, text)) return;
       return this._notUnderstood(chat, st, 'No lo encontré en el menú 😅 Escríbelo como aparece, ej: *1 Premium* o *Combo Duo*.');
     }
     st.fails = 0;
@@ -714,12 +843,34 @@ class OrderBot {
     });
   }
 
+  /** Ofrece papas una vez por pedido: complemento si hay hamburguesa/hot dog, y siempre las órdenes M/XL. */
+  _papasOffer(st) {
+    st.papasOffer = null;
+    const hasPapas = (st.cart || []).some(c => c.key === 'papas' || c.key === 'papas_burger');
+    if (hasPapas || st.papasOffered) return '';
+    const m = this._product('papas') && parser.isAvailable(this._product('papas')) ? this._price('papas', 'M') : null;
+    const xl = m != null ? this._price('papas', 'XL') : null;
+    const sueltas = m != null ? `órdenes de papas *M* ${fmt(m)} o *XL* ${fmt(xl)}` : '';
+    const comp = this._product('papas_burger');
+    const n = this._burgerCount(st);
+    st.papasOffered = true;
+    if (n > 0 && comp && parser.isAvailable(comp)) {
+      st.papasOffer = 'complemento';
+      const tipos = new Set(st.cart.map(c => this._product(c.key)?.tipo));
+      const nombres = [tipos.has('burger') && (n > 1 ? 'hamburguesas' : 'hamburguesa'), tipos.has('hotdog') && (n > 1 ? 'hot dogs' : 'hot dog')].filter(Boolean);
+      const paraQue = `${n > 1 ? 'sus' : 'su'} ${nombres.join(' y ')}`;
+      return `\n🍟 ¿Le agrego papas a ${paraQue}? *Gajo* o *francesas* con cheddar por +${fmt(this._price('papas_burger'))}${n > 1 ? ' cada una' : ''}.${sueltas ? ` También hay ${sueltas}.` : ''}`;
+    }
+    if (sueltas) { st.papasOffer = 'sueltas'; return `\n🍟 También tenemos ${sueltas}.`; }
+    return '';
+  }
+
   _moreQuestion(st) {
     const sugs = this._suggestions(st);
     st.sugs = sugs.map(s => s.key);
     const offer = sugs.map(s => `${s.texto} (${s.prefijo || ''}${fmt(this._price(s.key, s.tamano))})`);
     const list = offer.length > 1 ? `${offer.slice(0, -1).join(', ')} o ${offer[offer.length - 1]}` : (offer[0] || '');
-    return `¡Ok, por supuesto! ✅ ¿Desea agregar algo más?${list ? ` Tenemos ${list} 😋` : ''}`;
+    return `¡Ok, por supuesto! ✅ ¿Desea agregar algo más?${list ? ` Tenemos ${list} 😋` : ''}${this._papasOffer(st)}`;
   }
 
   async _onMore(chat, st, text, t) {
@@ -756,6 +907,30 @@ class OrderBot {
     let lines = parser.parseOrderText(this.menu, text);
     const fromAsked = this._linesFromLastAsked(st, text, t, lines);
     if (fromAsked) lines = fromAsked;
+    if (this._isGenericBurger(st, t, lines)) {
+      if (lines.length) { st.fails = 0; this._take(st, lines); }
+      const note = st.pendingNote ? st.pendingNote + '\n\n' : '';
+      st.pendingNote = null;
+      await this._say(chat, note + this._burgerListQuestion());
+      return;
+    }
+    if (!lines.length && st.papasOffer !== 'complemento') lines = this._pickBurgerByWord(t);
+    this._applyGenericQty(st, t, lines);
+    // Se ofrecieron papas para su hamburguesa/hot dog: "sí", "gajo", "francesas"
+    const soloPapasSinTamano = lines.length === 1 && lines[0].key === 'papas' && lines[0].missing.includes('size')
+      && !/(aparte|orden|suelta|sola|separad)/.test(t);
+    if ((!lines.length || soloPapasSinTamano) && st.papasOffer === 'complemento') {
+      const tipoPapas = parser.resolveOption(this.menu, 'papas', t);
+      if (tipoPapas || soloPapasSinTamano || (YES_RE.test(t) && !(st.lastAsked && st.lastAsked.length))) {
+        const yaTiene = st.cart.filter(c => c.key === 'papas_burger').reduce((n, c) => n + c.qty, 0);
+        const qm = HAS_QTY_RE.exec(t);
+        const pedidas = qm ? (Number(qm[1]) || QTY_WORDS[qm[1]] || 0) : 0;
+        const qty = pedidas || Math.max(1, this._burgerCount(st) - yaTiene);
+        st.fails = 0;
+        this._take(st, [{ key: 'papas_burger', qty, size: null, options: tipoPapas ? { papas: tipoPapas } : {}, missing: tipoPapas ? [] : ['papas'] }]);
+        return this._askPendingOrMore(chat, st);
+      }
+    }
     if (lines.length) {
       // Se ofreció Coca de 600: si no dice tamaño, es esa
       for (const l of lines) {
@@ -775,6 +950,7 @@ class OrderBot {
       await this._say(chat, '¿Qué más le agrego? 😊');
       return;
     }
+    if (await this._tryAI(chat, st, text)) return;
     return this._notUnderstood(chat, st, 'No te entendí 😅 Escribe lo que quieras agregar o *no* para terminar.');
   }
 
