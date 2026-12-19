@@ -1,0 +1,659 @@
+{
+  "_info": "Menú del bot de WhatsApp (services/wa-order-bot.js). Precios, descripciones y productos ocultos se toman de la web (paginaburger.html: menuData + admin-settings/main en Firebase) usando 'productId'; los precios de aquí son respaldo si no hay internet. 'alias' = palabras que entiende el bot (sin acentos, minúsculas). 'activo': false lo apaga aunque esté en la web.",
+  "negocio": "SR & SRA BURGER",
+  "tiempoEntrega": "45 min",
+  "imagenesMenu": [
+    "img/menu-whatsapp/menu-1.jpg",
+    "img/menu-whatsapp/menu-2.jpg"
+  ],
+  "sugerencias": [
+    {
+      "key": "aros",
+      "tamano": "M",
+      "texto": "aros de cebolla"
+    },
+    {
+      "key": "coca",
+      "tamano": "600 ml",
+      "texto": "Coca-Cola de 600"
+    }
+  ],
+  "productos": [
+    {
+      "key": "sencilla",
+      "nombre": "Hamburguesa Sencilla",
+      "tipo": "burger",
+      "precio": 90,
+      "productId": 32,
+      "alias": [
+        "sencilla",
+        "hamburguesa sencilla",
+        "burger sencilla"
+      ]
+    },
+    {
+      "key": "premium",
+      "nombre": "Hamburguesa Premium",
+      "tipo": "burger",
+      "precio": 105,
+      "productId": 1,
+      "alias": [
+        "premium",
+        "hamburguesa premium",
+        "burger premium",
+        "clasica"
+      ]
+    },
+    {
+      "key": "bbq",
+      "nombre": "BBQ Beacon",
+      "tipo": "burger",
+      "precio": 115,
+      "productId": 2,
+      "alias": [
+        "bbq beacon",
+        "bbq bacon",
+        "bbq burger",
+        "bbq beacon crunch",
+        "beacon",
+        "bacon"
+      ]
+    },
+    {
+      "key": "alohawai",
+      "nombre": "Alohawai",
+      "tipo": "burger",
+      "precio": 120,
+      "productId": 11,
+      "alias": [
+        "alohawai",
+        "alohawaii",
+        "aloha",
+        "hawaiana",
+        "hawaina"
+      ]
+    },
+    {
+      "key": "cheesstorra",
+      "nombre": "Cheesstorra",
+      "tipo": "burger",
+      "precio": 125,
+      "productId": 12,
+      "alias": [
+        "cheesstorra",
+        "chesstorra",
+        "cheestorra",
+        "chistorra",
+        "chistorraburger"
+      ]
+    },
+    {
+      "key": "salchiburger",
+      "nombre": "Salchiburger",
+      "tipo": "burger",
+      "precio": 125,
+      "productId": 30,
+      "alias": [
+        "salchiburger",
+        "salchi burger"
+      ]
+    },
+    {
+      "key": "choriargentina",
+      "nombre": "Choriargentina",
+      "tipo": "burger",
+      "precio": 125,
+      "productId": 13,
+      "alias": [
+        "choriargentina",
+        "chori argentina",
+        "choriargentina burger",
+        "argentina",
+        "chori"
+      ]
+    },
+    {
+      "key": "guacamole",
+      "nombre": "Guacamole Burger",
+      "tipo": "burger",
+      "precio": 140,
+      "productId": 31,
+      "alias": [
+        "guacamole",
+        "guacamole burger",
+        "guaca"
+      ]
+    },
+    {
+      "key": "boneles_burger",
+      "nombre": "Boneles Burger",
+      "tipo": "burger",
+      "precio": 150,
+      "productId": 33,
+      "alias": [
+        "boneles burger",
+        "boneless burger",
+        "burger boneles",
+        "burger boneless",
+        "hamburguesa de boneles",
+        "hamburguesa boneles"
+      ]
+    },
+    {
+      "key": "hotdog",
+      "nombre": "Hot Dog Jumbo",
+      "tipo": "hotdog",
+      "precio": 65,
+      "productId": 5,
+      "alias": [
+        "hot dog",
+        "hotdog",
+        "hot dog jumbo",
+        "hotdog jumbo",
+        "jocho",
+        "dogo",
+        "perro caliente"
+      ]
+    },
+    {
+      "key": "boneles",
+      "nombre": "Boneles",
+      "tipo": "boneles",
+      "productId": null,
+      "alias": [
+        "boneles",
+        "boneless",
+        "bonless",
+        "bonles",
+        "alitas sin hueso"
+      ],
+      "tamanos": [
+        {
+          "nombre": "250 g",
+          "precio": 130,
+          "alias": [
+            "250",
+            "250g",
+            "250 g",
+            "250 gr",
+            "250 gramos",
+            "cuarto",
+            "1/4"
+          ],
+          "productId": 36
+        },
+        {
+          "nombre": "500 g",
+          "precio": 250,
+          "alias": [
+            "500",
+            "500g",
+            "500 g",
+            "500 gr",
+            "500 gramos",
+            "medio kilo",
+            "1/2"
+          ]
+        },
+        {
+          "nombre": "1 kg",
+          "precio": 480,
+          "alias": [
+            "1000",
+            "1000g",
+            "1000 g",
+            "1000 gramos",
+            "kilo",
+            "1 kilo",
+            "1kg",
+            "1 kg"
+          ]
+        }
+      ],
+      "opciones": [
+        "salsa",
+        "papas"
+      ]
+    },
+    {
+      "key": "papas",
+      "nombre": "Papas",
+      "tipo": "complemento",
+      "productId": null,
+      "alias": [
+        "papas",
+        "papitas",
+        "papas fritas",
+        "papas a la francesa",
+        "papas francesas",
+        "francesas",
+        "papas gajo",
+        "gajo",
+        "gajos",
+        "orden de papas"
+      ],
+      "tamanos": [
+        {
+          "nombre": "M",
+          "precio": 65,
+          "alias": [
+            "m",
+            "mediana",
+            "medianas",
+            "chica",
+            "chicas",
+            "normal",
+            "normales"
+          ]
+        },
+        {
+          "nombre": "XL",
+          "precio": 130,
+          "alias": [
+            "xl",
+            "extragrande",
+            "extragrandes",
+            "extra grande",
+            "extra grandes",
+            "grande",
+            "grandes"
+          ]
+        }
+      ],
+      "opciones": [
+        "papas"
+      ],
+      "productIdPor": {
+        "Gajo M": 8,
+        "Gajo XL": 38,
+        "Francesas M": 28,
+        "Francesas XL": 39
+      },
+      "preguntarTamano": true
+    },
+    {
+      "key": "salchipapas",
+      "nombre": "Salchipapas Parmesanas",
+      "tipo": "complemento",
+      "productId": null,
+      "alias": [
+        "salchipapas",
+        "salchipapa",
+        "salchipapas parmesanas",
+        "salchi papas"
+      ],
+      "tamanos": [
+        {
+          "nombre": "M",
+          "precio": 100,
+          "alias": [
+            "m",
+            "mediana",
+            "medianas",
+            "chica",
+            "normal"
+          ],
+          "productId": 17
+        },
+        {
+          "nombre": "XL",
+          "precio": 140,
+          "alias": [
+            "xl",
+            "extragrande",
+            "extragrandes",
+            "grande",
+            "grandes"
+          ],
+          "productId": 40
+        }
+      ]
+    },
+    {
+      "key": "aros",
+      "nombre": "Aros de cebolla",
+      "tipo": "complemento",
+      "productId": null,
+      "alias": [
+        "aros",
+        "aros de cebolla",
+        "aritos",
+        "aros cebolla",
+        "onion rings"
+      ],
+      "tamanos": [
+        {
+          "nombre": "M",
+          "precio": 50,
+          "alias": [
+            "m",
+            "mediana",
+            "medianos",
+            "chicos",
+            "normal"
+          ],
+          "productId": 19
+        },
+        {
+          "nombre": "XL",
+          "precio": 95,
+          "alias": [
+            "xl",
+            "extragrande",
+            "extragrandes",
+            "grande",
+            "grandes"
+          ],
+          "productId": 41
+        }
+      ]
+    },
+    {
+      "key": "dedos_queso",
+      "nombre": "Dedos de queso (6 pz)",
+      "tipo": "complemento",
+      "precio": 75,
+      "productId": 42,
+      "alias": [
+        "dedos de queso",
+        "dedos",
+        "deditos de queso",
+        "dedos queso"
+      ]
+    },
+    {
+      "key": "papas_burger",
+      "nombre": "Papas complemento",
+      "tipo": "extra",
+      "precio": 25,
+      "productId": null,
+      "alias": [
+        "papas para la burger",
+        "papas para mi burger",
+        "papas para la hamburguesa",
+        "papas para el hotdog",
+        "papas extra",
+        "agrega papas",
+        "agregale papas",
+        "con papas",
+        "papas de 25",
+        "papas por 25",
+        "papas complemento",
+        "complemento de papas"
+      ],
+      "acompana": true,
+      "opciones": [
+        "papas"
+      ],
+      "productIdPor": {
+        "Gajo": 44,
+        "Francesas": 43
+      },
+      "ignorarOcultoWeb": true,
+      "detalle": "con queso cheddar líquido"
+    },
+    {
+      "key": "coca",
+      "nombre": "Coca-Cola",
+      "tipo": "bebida",
+      "productId": null,
+      "alias": [
+        "coca",
+        "cocacola",
+        "coca cola",
+        "coca-cola",
+        "refresco",
+        "refrescos",
+        "soda"
+      ],
+      "tamanos": [
+        {
+          "nombre": "600 ml",
+          "precio": 25,
+          "alias": [
+            "600",
+            "600ml",
+            "600 ml",
+            "chica",
+            "personal"
+          ],
+          "productId": 21
+        },
+        {
+          "nombre": "1.75 L",
+          "precio": 50,
+          "alias": [
+            "1.75",
+            "1 75",
+            "175",
+            "1.75l",
+            "1.75 l",
+            "litro y medio",
+            "mediana"
+          ],
+          "productId": 22
+        },
+        {
+          "nombre": "2 L sin azúcar",
+          "precio": 50,
+          "alias": [
+            "sin azucar",
+            "2 l",
+            "2l",
+            "2 litros",
+            "zero",
+            "light",
+            "coca zero",
+            "coca light"
+          ],
+          "productId": 34
+        },
+        {
+          "nombre": "3 L",
+          "precio": 65,
+          "alias": [
+            "3 l",
+            "3l",
+            "3 litros",
+            "3lt",
+            "3 lt",
+            "tres litros",
+            "grande",
+            "familiar"
+          ],
+          "productId": 23
+        }
+      ],
+      "preguntarTamano": true
+    },
+    {
+      "key": "cheese_fresa",
+      "nombre": "Cheesecake Fresa",
+      "tipo": "postre",
+      "precio": 80,
+      "productId": null,
+      "alias": [
+        "cheesecake de fresa",
+        "cheesecake fresa",
+        "chesscake fresa",
+        "chesscake de fresa",
+        "pay de fresa",
+        "fresa"
+      ],
+      "activo": false
+    },
+    {
+      "key": "cheese_avellana",
+      "nombre": "Cheesecake Avellana/Queso Bola",
+      "tipo": "postre",
+      "precio": 85,
+      "productId": 45,
+      "alias": [
+        "cheesecake de avellana",
+        "cheesecake avellana",
+        "chesscake avellana",
+        "avellana",
+        "queso bola",
+        "cheesecake queso bola"
+      ]
+    },
+    {
+      "key": "cheese_kinder",
+      "nombre": "Cheesecake KinderDelice",
+      "tipo": "postre",
+      "precio": 90,
+      "productId": null,
+      "alias": [
+        "cheesecake kinder",
+        "chesscake kinder",
+        "kinder delice",
+        "kinderdelice",
+        "kinder"
+      ],
+      "activo": false
+    },
+    {
+      "key": "cheese_lotus",
+      "nombre": "Cheesecake Lotus",
+      "tipo": "postre",
+      "precio": 90,
+      "productId": null,
+      "alias": [
+        "cheesecake lotus",
+        "chesscake lotus",
+        "lotus"
+      ],
+      "activo": false
+    },
+    {
+      "key": "combo_amigos",
+      "nombre": "Combo Amigos",
+      "tipo": "combo",
+      "precio": 380,
+      "productId": 7,
+      "detalle": "3 Premium + aros M + papas M",
+      "alias": [
+        "combo amigos",
+        "combo amigo",
+        "paquete amigos"
+      ],
+      "opciones": [
+        "papas"
+      ]
+    },
+    {
+      "key": "combo_familiar",
+      "nombre": "Combo Familiar",
+      "tipo": "combo",
+      "precio": 680,
+      "productId": 14,
+      "detalle": "5 Premium + papas XL + aros XL + Coca 3 L",
+      "alias": [
+        "combo familiar",
+        "paquete familiar"
+      ],
+      "opciones": [
+        "papas"
+      ]
+    },
+    {
+      "key": "combo_duo",
+      "nombre": "Combo Duo",
+      "tipo": "combo",
+      "precio": 190,
+      "productId": 15,
+      "detalle": "1 Premium + 1 hot dog + papas M",
+      "alias": [
+        "combo duo",
+        "combo dúo",
+        "duo",
+        "paquete duo"
+      ],
+      "opciones": [
+        "papas"
+      ]
+    },
+    {
+      "key": "combo_tripledog",
+      "nombre": "Combo Triple Dog",
+      "tipo": "combo",
+      "precio": 215,
+      "productId": 35,
+      "detalle": "3 hot dogs + papas M",
+      "alias": [
+        "combo triple dog",
+        "triple dog",
+        "tripledog",
+        "combo triple",
+        "combo hotdog",
+        "combo hot dog"
+      ],
+      "opciones": [
+        "papas"
+      ]
+    },
+    {
+      "key": "combo_boneles",
+      "nombre": "Combo Boneles",
+      "tipo": "combo",
+      "precio": 215,
+      "productId": 37,
+      "detalle": "1 Premium + 250 g boneles + papas M",
+      "alias": [
+        "combo boneles",
+        "combo boneless",
+        "paquete boneles"
+      ],
+      "opciones": [
+        "salsa",
+        "papas"
+      ]
+    }
+  ],
+  "opciones": {
+    "papas": {
+      "etiqueta": "Papas",
+      "pregunta": "¿Las papas *gajo* o *francesas*?",
+      "valores": {
+        "Gajo": [
+          "gajo",
+          "gajos",
+          "gajito"
+        ],
+        "Francesas": [
+          "francesa",
+          "francesas",
+          "a la francesa",
+          "fritas",
+          "normales"
+        ]
+      }
+    },
+    "salsa": {
+      "etiqueta": "Salsa",
+      "pregunta": "¿Qué salsa? *BBQ dulce*, *BBQ picante* o *Parmesano ranch*",
+      "valores": {
+        "BBQ dulce": [
+          "bbq dulce",
+          "dulce"
+        ],
+        "BBQ picante": [
+          "bbq picante",
+          "picante",
+          "enchilado",
+          "enchilados"
+        ],
+        "Parmesano ranch": [
+          "parmesano ranch",
+          "parmesano",
+          "ranch"
+        ]
+      }
+    }
+  },
+  "reglas": {
+    "papasComplemento": "Las hamburguesas y hotdogs NO incluyen papas. Se les pueden agregar papas gajo o francesas con queso cheddar líquido por +$25 la porción (solo como complemento de hamburguesa u hotdog, no se venden solas).",
+    "papasSueltas": "Papas sueltas: M (medianas) y XL (extragrandes), gajo o francesas."
+  },
+  "transferencia": ""
+}

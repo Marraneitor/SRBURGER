@@ -8,6 +8,7 @@ const path = require('path');
 const fs   = require('fs');
 const { EventEmitter } = require('events');
 const QRCode = require('qrcode');
+const { CloudTransport } = require('./wa-cloud');
 
 const AUTH_DIR        = path.join(__dirname, '..', 'data', 'wa-auth');
 const CONFIG_FILE     = path.join(__dirname, '..', 'data', 'whatsapp-config.json');
@@ -15,6 +16,15 @@ const CHATS_FILE      = path.join(__dirname, '..', 'data', 'wa-chats.json');
 const MENU_IMAGES_DIR = path.join(__dirname, '..', 'data', 'menu-images');
 const MAX_MSGS_PER_CHAT = 200;
 const BOT_COOLDOWN_MS   = 10 * 60 * 1000; // No repetir auto-respuestas a la misma persona en <10 min
+
+// Modo de conexión:
+//   WA_MODE=cloud    → API oficial de Meta en coexistencia (services/wa-cloud.js)
+//   (por defecto)    → Baileys con QR, como siempre
+// En modo cloud, WA_GRUPOS_BAILEYS=on mantiene una sesión de Baileys SOLO para los
+// grupos de cocina/repartidores (la API oficial no manda a grupos). Los chats 1 a 1
+// los atiende únicamente la API, para que el bot no conteste dos veces.
+const WA_MODE = String(process.env.WA_MODE || '').trim().toLowerCase() === 'cloud' ? 'cloud' : 'baileys';
+const GROUPS_VIA_BAILEYS = String(process.env.WA_GRUPOS_BAILEYS || '').trim().toLowerCase() === 'on';
 
 // ─── Logger silencioso para Baileys ─────────────────────────────────────────
 const baileysLogger = {
@@ -44,6 +54,38 @@ class WhatsAppService extends EventEmitter {
     this._chats        = this._loadChats();      // { jid: { phone, name, messages:[], unread, lastTs, botPaused, lastBotAt:{intent:ts} } }
     this._chatsDirty   = false;
     this._chatsSaveTimer = null;
+    this.mode          = WA_MODE;
+    this.cloud         = WA_MODE === 'cloud' ? new CloudTransport(this) : null;
+    this._baileysSock  = null;   // socket de Baileys (en modo cloud, solo para grupos)
+    this._groupsReady  = false;
+  }
+
+  _isCloud() { return this.mode === 'cloud'; }
+
+  /** Socket para mandar a grupos: Baileys en modo normal; en cloud solo si WA_GRUPOS_BAILEYS=on y conectó. */
+  _groupSock() {
+    if (!this._isCloud()) return this.connected ? this.sock : null;
+    return this._groupsReady ? this._baileysSock : null;
+  }
+
+  /** Arranca el modo API oficial (coexistencia). */
+  _initCloud() {
+    this.sock = this.cloud.createSock(() => this._groupSock());
+    this.connected = this.cloud.isConfigured();
+    this.phoneNumber = this.cloud.state.displayPhone || '';
+    if (this.connected) {
+      console.log(`✅ [WhatsApp] Modo API oficial (coexistencia) — número ${this.phoneNumber || this.cloud.phoneNumberId}`);
+      this.emit('connected', { phoneNumber: this.phoneNumber, mode: 'cloud' });
+      try { this.getOrderBot(); } catch (_) {}
+    } else {
+      console.log('⚠️  [WhatsApp] Modo API oficial sin alta todavía. Abre /wa-coexistencia.html para conectar el número.');
+    }
+  }
+
+  /** Llamar cuando termina el alta en Meta para empezar a usar la API sin reiniciar. */
+  onCloudConfigured() {
+    if (!this._isCloud()) return;
+    this._initCloud();
   }
 
   // ── Config (grupos seleccionados) ────────────────────────────────────────
@@ -80,6 +122,9 @@ class WhatsAppService extends EventEmitter {
       qrDataUrl   : this.qrDataUrl,
       phoneNumber : this.phoneNumber,
       config      : this._config,
+      mode        : this.mode,
+      cloud       : this.cloud ? this.cloud.status() : null,
+      gruposConectados: this._isCloud() ? this._groupsReady : this.connected,
     };
   }
 
@@ -87,15 +132,23 @@ class WhatsAppService extends EventEmitter {
   async init() {
     if (this._initialized) return;
     this._initialized = true;
+    if (this._isCloud()) {
+      this._initCloud();
+      if (!GROUPS_VIA_BAILEYS) return;
+      console.log('[WhatsApp] Grupos por Baileys activados (WA_GRUPOS_BAILEYS=on)');
+    }
     await this._connect();
   }
 
   // ── Destruir socket activo ──────────────────────────────────────────────
   _destroySock() {
-    if (!this.sock) return;
-    try { this.sock.ws?.close(); } catch (_) {}
-    try { this.sock.ev?.removeAllListeners(); } catch (_) {}
-    this.sock = null;
+    const sock = this._baileysSock;
+    this._baileysSock = null;
+    this._groupsReady = false;
+    if (!this._isCloud()) this.sock = null;
+    if (!sock) return;
+    try { sock.ws?.close(); } catch (_) {}
+    try { sock.ev?.removeAllListeners(); } catch (_) {}
   }
 
   // ── Conexión / reconexión ───────────────────────────────────────────────
@@ -121,7 +174,7 @@ class WhatsAppService extends EventEmitter {
       const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
       const { version }          = await fetchLatestBaileysVersion();
 
-      this.sock = makeWASocket({
+      const sock = makeWASocket({
         version,
         auth                     : state,
         browser                  : Browsers.ubuntu('Desktop'),
@@ -135,14 +188,18 @@ class WhatsAppService extends EventEmitter {
         generateHighQualityLinkPreview: false,
         getMessage               : async () => undefined,
       });
+      this._baileysSock = sock;
+      if (!this._isCloud()) this.sock = sock;
+      const cloudMode = this._isCloud();
 
       this._connecting = false;
 
       // Guardar credenciales cuando cambian
-      this.sock.ev.on('creds.update', saveCreds);
+      sock.ev.on('creds.update', saveCreds);
 
       // Mensajes entrantes (chats individuales) — ignora grupos y status
-      this.sock.ev.on('messages.upsert', async (upsert) => {
+      sock.ev.on('messages.upsert', async (upsert) => {
+        if (cloudMode) return; // en coexistencia los chats llegan por la API oficial
         try {
           if (!upsert || !Array.isArray(upsert.messages)) return;
           console.log(`[WA chat] messages.upsert type=${upsert.type} count=${upsert.messages.length}`);
@@ -160,7 +217,8 @@ class WhatsAppService extends EventEmitter {
       });
 
       // Historial de chats sincronizado al conectar (últimas conversaciones del teléfono)
-      this.sock.ev.on('messaging-history.set', ({ chats, messages, contacts, isLatest }) => {
+      sock.ev.on('messaging-history.set', ({ chats, messages, contacts, isLatest }) => {
+        if (cloudMode) return;
         try {
           // Contactos: aplicar nombres a los chats existentes
           if (Array.isArray(contacts) && contacts.length) {
@@ -189,13 +247,15 @@ class WhatsAppService extends EventEmitter {
       });
 
       // Eventos de contactos (libreta del teléfono)
-      this.sock.ev.on('contacts.set',    ({ contacts }) => this._applyContacts(contacts));
-      this.sock.ev.on('contacts.upsert', (contacts)    => this._applyContacts(contacts));
-      this.sock.ev.on('contacts.update', (contacts)    => this._applyContacts(contacts));
+      if (!cloudMode) {
+        sock.ev.on('contacts.set',    ({ contacts }) => this._applyContacts(contacts));
+        sock.ev.on('contacts.upsert', (contacts)    => this._applyContacts(contacts));
+        sock.ev.on('contacts.update', (contacts)    => this._applyContacts(contacts));
+      }
 
       // Lista inicial de chats (más liviano que history)
       const ingestChatsList = (chats) => {
-        if (!Array.isArray(chats)) return;
+        if (cloudMode || !Array.isArray(chats)) return;
         let added = 0;
         for (const c of chats) {
           const id = c?.id || c?.jid;
@@ -215,16 +275,16 @@ class WhatsAppService extends EventEmitter {
           this.emit('chat-update', { jid: '*' });
         }
       };
-      this.sock.ev.on('chats.set',    ({ chats }) => ingestChatsList(chats));
-      this.sock.ev.on('chats.upsert', (chats)    => ingestChatsList(chats));
+      sock.ev.on('chats.set',    ({ chats }) => ingestChatsList(chats));
+      sock.ev.on('chats.upsert', (chats)    => ingestChatsList(chats));
 
       // Eventos de conexión
-      this.sock.ev.on('connection.update', async (update) => {
+      sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
           this.qrRaw     = qr;
-          this.connected = false;
+          if (!cloudMode) this.connected = false;
           try {
             this.qrDataUrl = await QRCode.toDataURL(qr, { width: 280, margin: 2 });
           } catch (_) {
@@ -234,17 +294,23 @@ class WhatsAppService extends EventEmitter {
           console.log('📱 [WhatsApp] Escanea el QR en /notifi.html');
         }
 
-        if (connection === 'open') {
+        if (connection === 'open' && cloudMode) {
+          this._groupsReady = true;
+          this.qrRaw = null;
+          this.qrDataUrl = null;
+          console.log('✅ [WhatsApp] Sesión de grupos (Baileys) conectada');
+        } else if (connection === 'open') {
           this.connected = true;
           this.qrRaw     = null;
           this.qrDataUrl = null;
           try {
-            const jid = this.sock.user?.id || '';
+            const jid = sock.user?.id || '';
             this.phoneNumber = jid.split(':')[0].split('@')[0];
           } catch (_) {}
           // Limpiar nombres de chat que quedaron como el propio operador
-          try { this._cleanupSelfNamedChats(this.sock.user?.name || ''); } catch (_) {}
+          try { this._cleanupSelfNamedChats(sock.user?.name || ''); } catch (_) {}
           this.emit('connected', { phoneNumber: this.phoneNumber });
+          try { this.getOrderBot(); } catch (_) {}
           console.log(`✅ [WhatsApp] Conectado como +${this.phoneNumber}`);
         }
 
@@ -253,8 +319,11 @@ class WhatsAppService extends EventEmitter {
           const loggedOut = code === DisconnectReason.loggedOut;
           const replaced  = code === DisconnectReason.connectionReplaced;
 
-          this.connected   = false;
-          this.phoneNumber = '';
+          if (!cloudMode) {
+            this.connected   = false;
+            this.phoneNumber = '';
+          }
+          this._groupsReady = false;
           console.log(`🔌 [WhatsApp] Desconectado. código=${code} loggedOut=${loggedOut} replaced=${replaced}`);
 
           this._destroySock();
@@ -295,11 +364,13 @@ class WhatsAppService extends EventEmitter {
   // ── Cerrar sesión manualmente ───────────────────────────────────────────
   async logout() {
     if (this._reconnTimer) { clearTimeout(this._reconnTimer); this._reconnTimer = null; }
-    try { await this.sock?.logout(); } catch (_) {}
+    try { await this._baileysSock?.logout(); } catch (_) {}
     this._destroySock();
     this._clearAuth();
-    this.connected    = false;
-    this.phoneNumber  = '';
+    if (!this._isCloud()) {
+      this.connected   = false;
+      this.phoneNumber = '';
+    }
     this.qrRaw        = null;
     this.qrDataUrl    = null;
     this._initialized = false;
@@ -315,9 +386,10 @@ class WhatsAppService extends EventEmitter {
 
   // ── Obtener grupos del usuario ──────────────────────────────────────────
   async getGroups() {
-    if (!this.connected || !this.sock) return [];
+    const gs = this._groupSock();
+    if (!gs) return [];
     try {
-      const all = await this.sock.groupFetchAllParticipating();
+      const all = await gs.groupFetchAllParticipating();
       return Object.values(all)
         .map(g => ({
           id    : g.id,
@@ -333,14 +405,15 @@ class WhatsAppService extends EventEmitter {
 
   // ── Enviar mensaje al grupo de cocina/pedidos ─────────────────────────
   async sendToGroup(text) {
-    if (!this.connected || !this.sock) {
-      throw new Error('WhatsApp no está conectado');
+    const gs = this._groupSock();
+    if (!gs) {
+      throw new Error(this._isCloud() ? 'Grupos no disponibles con la API oficial (activa WA_GRUPOS_BAILEYS=on)' : 'WhatsApp no está conectado');
     }
     const { groupId, groupName } = this._config;
     if (!groupId)  throw new Error('No hay grupo de cocina configurado. Ve a /notifi.html');
     console.log(`[WA] ► Enviando a Cocina — ${groupName} (${groupId})`);
     try {
-      await this.sock.sendMessage(groupId, { text });
+      await gs.sendMessage(groupId, { text });
       console.log(`[WA] ✅ Mensaje enviado a Cocina — ${groupName}`);
     } catch (err) {
       console.error(`[WA] ❌ Error enviando a Cocina (${groupId}):`, err.message);
@@ -350,14 +423,15 @@ class WhatsAppService extends EventEmitter {
 
   // ── Enviar mensaje al grupo de repartidores ─────────────────────────────
   async sendToDeliveryGroup(text) {
-    if (!this.connected || !this.sock) {
-      throw new Error('WhatsApp no está conectado');
+    const gs = this._groupSock();
+    if (!gs) {
+      throw new Error(this._isCloud() ? 'Grupos no disponibles con la API oficial (activa WA_GRUPOS_BAILEYS=on)' : 'WhatsApp no está conectado');
     }
     const { deliveryGroupId, deliveryGroupName } = this._config;
     if (!deliveryGroupId) throw new Error('No hay grupo de repartidores configurado. Ve a /notifi.html');
     console.log(`[WA] ► Enviando a Repartidores — ${deliveryGroupName} (${deliveryGroupId})`);
     try {
-      await this.sock.sendMessage(deliveryGroupId, { text });
+      await gs.sendMessage(deliveryGroupId, { text });
       console.log(`[WA] ✅ Mensaje enviado a Repartidores — ${deliveryGroupName}`);
     } catch (err) {
       console.error(`[WA] ❌ Error enviando a Repartidores (${deliveryGroupId}):`, err.message);
@@ -646,7 +720,12 @@ class WhatsAppService extends EventEmitter {
 
   async _handleIncomingMessage(m) {
     if (!m || !m.message) return;
-    const remoteJid = m.key?.remoteJid || '';
+    let remoteJid = m.key?.remoteJid || '';
+    // Baileys 7: algunos chats llegan como @lid; usar el número real si viene en el mensaje
+    if (remoteJid.endsWith('@lid')) {
+      const alt = m.key?.remoteJidAlt || m.key?.senderPn || '';
+      if (this._isIndividualJid(alt)) remoteJid = alt;
+    }
     if (!this._isIndividualJid(remoteJid)) return; // solo chats 1-a-1
     const isFromMe = !!m.key.fromMe;
 
@@ -671,11 +750,16 @@ class WhatsAppService extends EventEmitter {
     };
     this._pushMessage(chat, msg);
 
-    // Auto-bot (solo para mensajes entrantes, no propios)
-    if (!isFromMe) {
-      try { await this._maybeAutoReply(chat, text); }
-      catch (e) { console.error('[WA bot] Error auto-respuesta:', e.message); }
+    // Bot de pedidos (services/wa-order-bot.js). Si está apagado, queda el bot de palabras clave.
+    const orderBot = this.getOrderBot();
+    if (isFromMe) {
+      if (orderBot) orderBot.onOwnMessage(chat, m);
+      return;
     }
+    try {
+      const handled = orderBot ? await orderBot.handle(chat, m, text) : false;
+      if (!handled) await this._maybeAutoReply(chat, text);
+    } catch (e) { console.error('[WA bot] Error auto-respuesta:', e.message); }
   }
 
   _extractText(message) {
@@ -712,6 +796,12 @@ class WhatsAppService extends EventEmitter {
     try {
       const img = m.message?.imageMessage;
       if (!img) return null;
+      if (m._cloudMediaId && this.cloud) {
+        const got = await this.cloud.downloadMedia(m._cloudMediaId);
+        if (!got) return null;
+        if (got.buffer.length > 1.5 * 1024 * 1024) return { dataUrl: null };
+        return { dataUrl: `data:${got.mimetype};base64,${got.buffer.toString('base64')}` };
+      }
       const baileys = await import('@whiskeysockets/baileys');
       const downloadMediaMessage = baileys.downloadMediaMessage;
       if (typeof downloadMediaMessage !== 'function') return null;
@@ -725,6 +815,21 @@ class WhatsAppService extends EventEmitter {
       console.warn('[WA] No se pudo descargar imagen:', e.message);
       return null;
     }
+  }
+
+  // ── Bot de pedidos ─────────────────────────────────────────────────────
+  getOrderBot() {
+    if (this._orderBot === undefined) {
+      try {
+        const { OrderBot } = require('./wa-order-bot');
+        this._orderBot = new OrderBot(this);
+        this._orderBot.start();
+      } catch (e) {
+        console.error('[WA bot] No se pudo cargar el bot de pedidos:', e.message);
+        this._orderBot = null;
+      }
+    }
+    return this._orderBot;
   }
 
   // ── Auto-bot por palabras clave ────────────────────────────────────────
