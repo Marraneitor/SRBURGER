@@ -886,7 +886,21 @@
         .kds-card .kd-row { padding: 0.25rem 0.45rem; gap: 0.45rem; border-radius: 0.5rem; }
         .kds-card .kd-text, html.kitchen-mode .kds-card .kd-text { font-size: 0.85rem; }
         .kds-card .kd-tag, html.kitchen-mode .kds-card .kd-tag { min-width: 5.2rem; font-size: 0.58rem; padding: 0.15rem 0.4rem; }
+        /* En la tarjeta, cada dato es una etiqueta compacta que se acomoda en renglón */
+        .kds-card .kd-part, .kds-card .kd-includes { flex-direction: row; flex-wrap: wrap; align-items: center; }
+        .kds-card .kd-part-title, .kds-card .kd-includes-title, .kds-card .kd-plain { flex-basis: 100%; }
+        .kds-card .kd-row { display: inline-flex; max-width: 100%; }
+        .kds-card .kd-tag, html.kitchen-mode .kds-card .kd-tag { min-width: 0; }
+        .kds-card .kd-part:not(:has(.kd-part-title)) { border: 0; background: none; padding: 0; }
         .kds-card .kd-includes-title { font-size: 0.66rem; letter-spacing: 0.06em; }
+        /* Detalle clásico (combos de la web) más compacto dentro de la tarjeta */
+        .kds-item-body .p-2, .kds-item-body .p-3 { padding: 0.3rem 0.5rem !important; }
+        .kds-item-body .mt-2 { margin-top: 0.3rem; }
+        .kds-item-body .space-y-2 > :not([hidden]) ~ :not([hidden]) { margin-top: 0.25rem; }
+        .kds-item-body .mb-2 { margin-bottom: 0.2rem; }
+        .kds-item-body .text-xs.text-gray-400.mt-1 { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; }
+        .kds-item-body .text-xs.text-gray-400.mt-1 > .mt-1 { margin-top: 0; }
+        .kds-item-body .breakdown-item { padding: 0.05rem 0.5rem; }
         .kds-card .breakdown-item { cursor: pointer; }
         .kds-card .breakdown-item.checked { opacity: 0.45; text-decoration: line-through; }
         html.kitchen-mode .kds-card .text-sm { font-size: 0.82rem; }
@@ -977,6 +991,92 @@
         .kds-mini.danger i { color: #f87171; }
         .kds-mini.danger:hover { background: rgba(127, 29, 29, 0.6); }
 
+
+        /* Resumen de cobro, envío de WhatsApp y accesos rápidos */
+        .kds-summary { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.5rem; }
+        .kds-summary-total { font-family: 'Poppins', sans-serif; font-weight: 800; font-size: 1.05rem; color: #fde047; font-variant-numeric: tabular-nums; }
+        .kds-summary-method { color: #cbd5e1; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .kds-clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+        .kds-quick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.35rem; margin-top: 0.45rem; }
+        .kds-quick .kds-mini { min-height: 2.5rem; flex-direction: row; gap: 0.35rem; font-size: 0.7rem; }
+        .kds-mini.more { background: rgba(248, 250, 252, 0.1); border-color: rgba(248, 250, 252, 0.35); color: #fff; }
+
+        .kds-wa {
+            margin-bottom: 0.5rem;
+            padding: 0.45rem 0.55rem;
+            border-radius: 0.75rem;
+            border: 1px solid rgba(34, 197, 94, 0.45);
+            background: rgba(5, 46, 22, 0.55);
+        }
+        .kds-wa-label, .kds-wa-line { display: flex; align-items: center; gap: 0.35rem; font-size: 0.7rem; font-weight: 700; color: #bbf7d0; }
+        .kds-wa-line { font-size: 0.75rem; }
+        .kds-wa-line b { color: #fff; }
+        .kds-wa i.fa-whatsapp { color: #4ade80; font-size: 0.9rem; }
+        .kds-wa-form { display: flex; align-items: stretch; gap: 0.35rem; margin-top: 0.3rem; }
+        .kds-wa-prefix { display: flex; align-items: center; padding: 0 0.15rem 0 0.2rem; font-weight: 800; color: #94a3b8; }
+        .kds-wa-form input {
+            flex: 1; min-width: 0;
+            padding: 0.45rem 0.6rem;
+            border-radius: 0.6rem;
+            border: 1px solid #475569;
+            background: #0f172a;
+            color: #f8fafc;
+            font-weight: 800;
+            font-size: 1rem;
+        }
+        .kds-wa-form input:focus-visible { outline: 3px solid #4ade80; outline-offset: 1px; }
+        .kds-wa-form button {
+            display: inline-flex; align-items: center; gap: 0.35rem;
+            padding: 0 0.85rem;
+            border: 0;
+            border-radius: 9999px;
+            background: #16a34a;
+            color: #fff;
+            font-weight: 800;
+            font-size: 0.8rem;
+            cursor: pointer;
+            transition: all 200ms ease;
+        }
+        .kds-wa-form button:hover { background: #22c55e; }
+        .kds-wa-form button:active { transform: scale(0.96); }
+        .kds-wa-form button:focus-visible { outline: 3px solid #fde047; outline-offset: 2px; }
+        .kds-wa-help { margin-top: 0.3rem; font-size: 0.7rem; font-weight: 700; color: #fcd34d; }
+        .kds-wa-help i { margin-right: 0.3rem; }
+
+        /* Hoja de detalles: abajo en celular, ventana centrada en tablet/PC/TV */
+        .kds-sheet { position: fixed; inset: 0; z-index: 70; display: flex; align-items: flex-end; justify-content: center; }
+        .kds-sheet.hidden { display: none; }
+        .kds-sheet-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.6); backdrop-filter: blur(3px); }
+        .kds-sheet-panel {
+            position: relative;
+            width: 100%;
+            max-height: 88vh;
+            display: flex;
+            flex-direction: column;
+            background: #0f172a;
+            color: var(--kds-text);
+            border: 1px solid var(--kds-line);
+            border-radius: 1.5rem 1.5rem 0 0;
+            box-shadow: 0 -20px 50px rgba(0, 0, 0, 0.5);
+            font-size: 0.85rem;
+            line-height: 1.45;
+            padding-bottom: env(safe-area-inset-bottom, 0px);
+        }
+        .kds-sheet-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; padding: 0.9rem 1rem 0.6rem; border-bottom: 1px solid var(--kds-line); }
+        .kds-sheet-head .kds-order-no { color: var(--kds-muted); }
+        .kds-sheet-title { font-family: 'Poppins', sans-serif; font-weight: 800; font-size: 1.25rem; line-height: 1.2; }
+        .kds-sheet-body { overflow-y: auto; overscroll-behavior: contain; }
+        .kds-sheet-body .kds-section { padding: 0.75rem 1rem; }
+        body.kds-sheet-open { overflow: hidden; }
+        @media (prefers-reduced-motion: no-preference) {
+            .kds-sheet:not(.hidden) .kds-sheet-panel { animation: kdsSheetUp 220ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+        }
+        @keyframes kdsSheetUp { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+        @media (min-width: 640px) {
+            .kds-sheet { align-items: center; padding: 1.5rem; }
+            .kds-sheet-panel { max-width: 34rem; border-radius: 1.5rem; max-height: 85vh; }
+        }
+
         /* Teléfono: 1 columna, textos legibles sin zoom */
         @media (max-width: 639px) {
             .kds-toolbar { font-size: 0.85rem; }
@@ -1048,6 +1148,12 @@
             <!-- Las órdenes se cargarán aquí dinámicamente -->
         </div>
 
+        <!-- Detalles del pedido -->
+        <div id="kds-sheet" class="kds-sheet hidden" role="dialog" aria-modal="true" aria-label="Detalles del pedido">
+            <div class="kds-sheet-backdrop" onclick="closeOrderDetails()"></div>
+            <div id="kds-sheet-panel" class="kds-sheet-panel"></div>
+        </div>
+
         <!-- Empty State -->
         <div id="empty-state" class="text-center py-16 hidden">
             <div class="w-24 h-24 bg-gray-800 rounded-2xl flex items-center justify-center mx-auto mb-6">
@@ -1072,6 +1178,7 @@
     </div>
 
     <!-- Firebase Configuration -->
+    <script src="js/sr-wa-tools.js?v=2026-12-19a"></script>
     <script type="module" src="js/firebase-config.js"></script>
     
     <script>
@@ -2206,7 +2313,16 @@
         const money = (n) => `$${Number(n || 0).toFixed(2)}`;
 
         // Mostrar órdenes
+        let _kdsRenderPending = false;
         function displayOrders() {
+            // Si se está escribiendo (ej. costo de envío), esperar a que suelte el campo
+            const activeEl = document.activeElement;
+            if (activeEl && activeEl.matches && activeEl.matches('#orders-container input')) {
+                _kdsRenderPending = true;
+                return;
+            }
+            _kdsRenderPending = false;
+            refreshOrderDetails();
             const container = document.getElementById('orders-container');
             const emptyState = document.getElementById('empty-state');
 
@@ -2290,55 +2406,14 @@
                     </div>`;
             }).join('');
 
-            // ── Notas ──
+            // ── Notas (en la tarjeta se ven máximo 3 líneas; completas en Detalles) ──
             const notesHtml = order.notes ? `
                 <div class="kds-section">
-                    <div class="kds-section-title"><span><i class="fas fa-note-sticky"></i>Notas del pedido</span></div>
-                    <div class="kds-notes">${escapeHtml(order.notes)}</div>
+                    <div class="kds-notes kds-clamp">${escapeHtml(order.notes)}</div>
                 </div>` : '';
 
-            // ── Cliente y entrega ──
-            const phone = String(customer.phone || '').trim();
-            const phoneDigits = phone.replace(/\D/g, '');
-            const reference = String(customer.references || customer.reference || customer.referencias || customer.referencia || '').trim();
-            const deliveryLabel = deliveryType === 'delivery' ? 'A domicilio' : deliveryType === 'local' ? 'Comer en el local' : 'Recoger en el local';
-            const customerHtml = `
-                <div class="kds-section">
-                    <div class="kds-section-title"><span><i class="fas fa-user"></i>Cliente y entrega</span></div>
-                    <div class="kds-rows">
-                        ${phone ? `<div class="kds-row"><span>Teléfono</span><span>${phoneDigits ? `<a class="kds-link" href="tel:${escapeHtml(phoneDigits)}" onclick="event.stopPropagation()">${escapeHtml(phone)}</a>` : escapeHtml(phone)}</span></div>` : ''}
-                        <div class="kds-row"><span>Entrega</span><span>${deliveryLabel}</span></div>
-                        ${deliveryType === 'delivery' && customer.address ? `<div class="kds-address"><i class="fas fa-location-dot mr-1 text-red-400"></i>${escapeHtml(customer.address)}</div>` : ''}
-                        ${reference ? `<div class="kds-row"><span>Referencia</span><span>${escapeHtml(reference)}</span></div>` : ''}
-                    </div>
-                </div>`;
-
-            // ── Cobro ──
-            const paymentMethodRaw = String(order.paymentMethod || '').trim();
-            const isOnlinePay = /pago\s*en\s*l[ií]nea/i.test(paymentMethodRaw);
-            const isPaid = !!order.paid;
-            const paymentStatusText = isPaid ? 'Pagado' : (isOnlinePay ? 'Pago pendiente' : 'Por cobrar');
-            const paymentMethodText = paymentMethodRaw || (isOnlinePay ? 'Pago en línea' : '—');
-            const cash = getCashInfo(order, totals.total);
-            const paymentHtml = `
-                <div class="kds-section">
-                    <div class="kds-section-title">
-                        <span><i class="fas fa-receipt"></i>Cobro</span>
-                        <span class="kds-paybadge ${isPaid ? 'paid' : 'unpaid'}"><i class="fas ${isPaid ? 'fa-circle-check' : 'fa-clock'}"></i>${paymentStatusText}</span>
-                    </div>
-                    <div class="kds-rows">
-                        ${totals.subtotal > 0 ? `<div class="kds-row"><span>Subtotal</span><span>${money(totals.subtotal)}</span></div>` : ''}
-                        ${totals.discountAmount > 0 ? `<div class="kds-row discount"><span>Descuento${totals.discountReason ? ` (${escapeHtml(totals.discountReason)})` : ''}</span><span>−${money(totals.discountAmount)}</span></div>` : ''}
-                        ${totals.discountCode ? `<div class="kds-row"><span>Cupón</span><span>${escapeHtml(totals.discountCode)}</span></div>` : ''}
-                        ${totals.deliveryFee > 0 ? `<div class="kds-row"><span>Envío</span><span>${money(totals.deliveryFee)}</span></div>` : ''}
-                        <div class="kds-row total"><span>Total</span><span>${money(totals.total)}</span></div>
-                        <div class="kds-row"><span>Método</span><span>${escapeHtml(paymentMethodText)}</span></div>
-                        ${cash.paysWith > 0 ? `<div class="kds-row"><span>Paga con</span><span>${money(cash.paysWith)}</span></div>` : ''}
-                        ${cash.change > 0 ? `<div class="kds-row"><span>Cambio</span><span>${money(cash.change)}</span></div>` : ''}
-                    </div>
-                </div>`;
-
-            const waBotPanel = (typeof renderWaBotPanel === 'function') ? `<div class="kds-section">${renderWaBotPanel(order)}</div>` : '';
+            // ── Resumen de cobro en una línea ──
+            const pay = getPaymentInfo(order, totals);
 
             return `
                 <article class="kds-card order-card ${stateClass} ${phase === 'new' ? 'is-new' : ''}" data-order-id="${id}" data-status="${escapeHtml(order.status || '')}" data-ts="${startMs}" data-target="${target}" data-phase="${phase}">
@@ -2356,22 +2431,72 @@
 
                     <div class="kds-section">
                         <div class="kds-section-title">
-                            <span><i class="fas fa-burger"></i>Productos · ${pieces} ${pieces === 1 ? 'pieza' : 'piezas'}</span>
+                            <span><i class="fas fa-burger"></i>${pieces} ${pieces === 1 ? 'pieza' : 'piezas'}</span>
                             <span class="kds-done-count">${doneCount}/${items.length} listos</span>
                         </div>
                         <div class="kds-items">${itemsHtml}</div>
                     </div>
 
                     ${notesHtml}
-                    ${waBotPanel}
-                    ${customerHtml}
-                    ${paymentHtml}
 
                     <footer class="kds-actions">
-                        ${getActionButtons(order)}
+                        <div class="kds-summary">
+                            <span class="kds-summary-total">${money(totals.total)}</span>
+                            <span class="kds-summary-method">${escapeHtml(pay.methodText)}</span>
+                            <span class="kds-paybadge ${pay.isPaid ? 'paid' : 'unpaid'}"><i class="fas ${pay.isPaid ? 'fa-circle-check' : 'fa-clock'}"></i>${pay.statusText}</span>
+                        </div>
+                        ${renderWaShippingStrip(order)}
+                        ${getPrimaryAction(order)}
+                        <div class="kds-quick">${getQuickButtons(order)}</div>
                     </footer>
                 </article>
             `;
+        }
+
+        // Datos de pago (método, estado, paga con / cambio)
+        function getPaymentInfo(order, totals) {
+            const methodRaw = String(order.paymentMethod || '').trim();
+            const isOnlinePay = /pago\s*en\s*l[ií]nea/i.test(methodRaw);
+            const isPaid = !!order.paid;
+            const cash = getCashInfo(order, totals.total);
+            if (Number(order.cashAmount) > 0) cash.paysWith = Number(order.cashAmount);
+            if (Number(order.changeAmount) > 0) cash.change = Number(order.changeAmount);
+            return {
+                isPaid,
+                statusText: isPaid ? 'Pagado' : (isOnlinePay ? 'Pago pendiente' : 'Por cobrar'),
+                methodText: methodRaw || (isOnlinePay ? 'Pago en línea' : 'Pago sin definir'),
+                cash
+            };
+        }
+
+        // Cuadro compacto del bot de WhatsApp: costo de envío junto a los botones
+        function renderWaShippingStrip(order) {
+            if (!order || order.source !== 'whatsapp-bot' || typeof sendBotShipping !== 'function') return '';
+            const id = escapeHtml(order.id);
+            const help = order.waNeedsHuman
+                ? `<div class="kds-wa-help"><i class="fas fa-triangle-exclamation"></i>${escapeHtml(order.waNeedsHuman)}</div>` : '';
+            if (order.waShippingSentAt) {
+                const paid = order.paymentMethod && order.paymentMethod !== 'Por confirmar';
+                const status = paid
+                    ? `Pago: <b>${escapeHtml(order.paymentMethod)}</b>`
+                    : (order.waConfirmedAt ? 'Cliente confirmó · falta cómo paga' : 'Esperando que el cliente confirme');
+                return `<div class="kds-wa" onclick="event.stopPropagation()">
+                    <div class="kds-wa-line"><i class="fab fa-whatsapp"></i><span>Envío ${money(order.waShippingFee)} enviado · ${status}</span></div>
+                    ${help}
+                </div>`;
+            }
+            const feeVal = order.waShippingFee != null ? Number(order.waShippingFee) : '';
+            const requested = order.waShippingFee != null;
+            return `<div class="kds-wa" onclick="event.stopPropagation()">
+                <label for="wa-fee-${id}" class="kds-wa-label"><i class="fab fa-whatsapp"></i>${requested ? `Envío guardado (${money(feeVal)}), el bot lo manda en segundos` : 'Costo de envío para el cliente'}</label>
+                <div class="kds-wa-form">
+                    <span class="kds-wa-prefix">$</span>
+                    <input id="wa-fee-${id}" type="number" inputmode="numeric" min="0" step="5" value="${feeVal}" placeholder="60"
+                        onkeydown="if(event.key==='Enter'){sendBotShipping('${id}')}">
+                    <button type="button" data-wa-ship-btn="${id}" onclick="sendBotShipping('${id}')"><i class="fas fa-paper-plane"></i>Enviar</button>
+                </div>
+                ${help}
+            </div>`;
         }
 
         // Obtener información del estado
@@ -2389,49 +2514,162 @@
             return statusMap[status] || statusMap['pending'];
         }
 
-        // Botones de la comanda: una acción principal grande + accesos rápidos
+        function orderHasLocation(order) {
+            const c = order.customer || {};
+            return !!(c.address || (c.coordinates && typeof c.coordinates.lat === 'number'));
+        }
+
+        // Acción principal grande según la fase del pedido
+        function getPrimaryAction(order) {
+            const id = escapeHtml(order.id);
+            const phase = getKdsPhase(order);
+            const isDelivery = getOrderDeliveryType(order) === 'delivery';
+            if (phase === 'new') {
+                return `<button type="button" onclick="confirmOrder('${id}')" class="kds-btn confirm"><i class="fas fa-clipboard-check"></i>Confirmar pedido</button>`;
+            }
+            if (phase === 'kitchen') {
+                return `<button type="button" onclick="updateOrderStatus('${id}', 'ready')" class="kds-btn ready"><i class="fas fa-check"></i>Marcar listo</button>`;
+            }
+            if (phase === 'ready' && isDelivery) {
+                return `<button type="button" onclick="updateOrderStatus('${id}', 'delivering')" class="kds-btn road"><i class="fas fa-motorcycle"></i>Salió a entregar</button>`;
+            }
+            return `<button type="button" onclick="updateOrderStatus('${id}', 'delivered')" class="kds-btn done"><i class="fas fa-circle-check"></i>Entregado</button>`;
+        }
+
+        function paidButton(order) {
+            const id = escapeHtml(order.id);
+            return order.paid
+                ? `<button type="button" class="kds-mini is-done" disabled title="Ya está pagado"><i class="fas fa-circle-check"></i>Pagado</button>`
+                : `<button type="button" onclick="markOrderPaid('${id}')" class="kds-mini money" title="Marcar como pagado"><i class="fas fa-dollar-sign"></i>Pagado</button>`;
+        }
+
+        // 3 accesos rápidos en la tarjeta; todo lo demás vive en "Detalles"
+        function getQuickButtons(order) {
+            const id = escapeHtml(order.id);
+            const second = (getOrderDeliveryType(order) === 'delivery' && orderHasLocation(order))
+                ? `<button type="button" onclick="viewLocation('${id}')" class="kds-mini road" title="Ruta en Google Maps"><i class="fas fa-location-dot"></i>Mapa</button>`
+                : `<button type="button" onclick="printKitchenTicket('${id}')" class="kds-mini" title="Imprimir ticket de cocina"><i class="fas fa-file-lines"></i>T. cocina</button>`;
+            return `${paidButton(order)}${second}
+                <button type="button" onclick="openOrderDetails('${id}')" class="kds-mini more" title="Cliente, cobro, tickets y más"><i class="fas fa-ellipsis"></i>Detalles</button>`;
+        }
+
+        // Todos los botones (se muestran en Detalles)
         function getActionButtons(order) {
             const id = escapeHtml(order.id);
             const phase = getKdsPhase(order);
             const isDelivery = getOrderDeliveryType(order) === 'delivery';
-            const customer = order.customer || {};
-            const hasLocation = !!(customer.address || (customer.coordinates && typeof customer.coordinates.lat === 'number'));
-
-            let primary = '';
-            if (phase === 'new') {
-                primary = `<button type="button" onclick="confirmOrder('${id}')" class="kds-btn confirm"><i class="fas fa-clipboard-check"></i>Confirmar pedido</button>`;
-            } else if (phase === 'kitchen') {
-                primary = `<button type="button" onclick="updateOrderStatus('${id}', 'ready')" class="kds-btn ready"><i class="fas fa-check"></i>Marcar listo</button>`;
-            } else if (phase === 'ready' && isDelivery) {
-                primary = `<button type="button" onclick="updateOrderStatus('${id}', 'delivering')" class="kds-btn road"><i class="fas fa-motorcycle"></i>Salió a entregar</button>`;
-            } else {
-                primary = `<button type="button" onclick="updateOrderStatus('${id}', 'delivered')" class="kds-btn done"><i class="fas fa-circle-check"></i>Entregado</button>`;
-            }
-
             const mini = [];
             mini.push(`<button type="button" data-wa-kitchen-btn="${id}" onclick="sendToKitchen('${id}')" class="kds-mini wa" title="Mandar el pedido al grupo de cocina por WhatsApp"><i class="fas fa-utensils"></i>WA Cocina</button>`);
             mini.push(`<button type="button" data-wa-delivery-btn="${id}" onclick="sendToDelivery('${id}')" class="kds-mini road" title="Mandar el pedido al grupo de repartidores por WhatsApp"><i class="fas fa-motorcycle"></i>WA Envíos</button>`);
-            if (hasLocation) {
-                mini.push(`<button type="button" onclick="viewLocation('${id}')" class="kds-mini" title="Abrir la dirección en Google Maps"><i class="fas fa-location-dot"></i>Mapa</button>`);
+            if (orderHasLocation(order)) {
+                mini.push(`<button type="button" onclick="viewLocation('${id}')" class="kds-mini" title="Ruta en Google Maps"><i class="fas fa-location-dot"></i>Mapa</button>`);
             }
             mini.push(`<button type="button" onclick="printOrderTicket('${id}')" class="kds-mini" title="Imprimir ticket del cliente"><i class="fas fa-print"></i>Ticket</button>`);
             mini.push(`<button type="button" onclick="printKitchenTicket('${id}')" class="kds-mini" title="Imprimir ticket de cocina"><i class="fas fa-file-lines"></i>T. cocina</button>`);
             if (typeof sendVirtualTicket === 'function') {
                 mini.push(`<button type="button" data-wa-ticket-btn="${id}" onclick="sendVirtualTicket('${id}')" class="kds-mini wa" title="Enviar ticket al cliente por WhatsApp"><i class="fas fa-paper-plane"></i>Enviar ticket</button>`);
             }
-            mini.push(order.paid
-                ? `<button type="button" class="kds-mini is-done" disabled title="Ya está pagado"><i class="fas fa-circle-check"></i>Pagado</button>`
-                : `<button type="button" onclick="markOrderPaid('${id}')" class="kds-mini money" title="Marcar como pagado"><i class="fas fa-dollar-sign"></i>Pagado</button>`);
+            mini.push(paidButton(order));
             if (phase === 'ready' && isDelivery) {
                 mini.push(`<button type="button" onclick="sendOnWayMessage('${id}')" class="kds-mini wa ${order.onWaySent ? 'is-done' : ''}" title="Avisar al cliente que va en camino"><i class="fas ${order.onWaySent ? 'fa-check' : 'fa-truck-fast'}"></i>Aviso camino</button>`);
             }
             if (phase === 'delivering') {
                 mini.push(`<button type="button" onclick="sendArrivedMessage('${id}')" class="kds-mini wa ${order.arrivedSent ? 'is-done' : ''}" title="Avisar al cliente que ya llegamos"><i class="fas ${order.arrivedSent ? 'fa-check' : 'fa-house'}"></i>Aviso llegada</button>`);
             }
-            mini.push(`<button type="button" onclick="deleteOrder('${id}')" class="kds-mini danger" title="Eliminar pedido"><i class="fas fa-trash"></i>Eliminar</button>`);
-
-            return `${primary}<div class="kds-mini-grid">${mini.join('')}</div>`;
+            mini.push(`<button type="button" onclick="closeOrderDetails(); deleteOrder('${id}')" class="kds-mini danger" title="Eliminar pedido"><i class="fas fa-trash"></i>Eliminar</button>`);
+            return `<div class="kds-mini-grid">${mini.join('')}</div>`;
         }
+
+        // ── Detalles del pedido (hoja inferior en celular, ventana en tablet/PC/TV) ──
+        let kdsSheetOrderId = null;
+
+        function renderOrderDetails(order) {
+            const customer = order.customer || {};
+            const totals = getOrderTotals(order);
+            const pay = getPaymentInfo(order, totals);
+            const deliveryType = getOrderDeliveryType(order);
+            const phone = String(customer.phone || '').trim();
+            const phoneDigits = phone.replace(/\D/g, '');
+            const reference = String(customer.references || customer.reference || customer.referencias || customer.referencia || '').trim();
+            const deliveryLabel = deliveryType === 'delivery' ? 'A domicilio' : deliveryType === 'local' ? 'Comer en el local' : 'Recoger en el local';
+            const phase = getKdsPhase(order);
+            const phaseText = { new: 'Nuevo, sin confirmar', kitchen: 'En cocina', ready: 'Listo', delivering: 'En camino' }[phase];
+            const startMs = getOrderTimeMs(order);
+            return `
+                <div class="kds-sheet-head">
+                    <div class="min-w-0">
+                        <div class="kds-order-no">#${escapeHtml(getOrderShortNumber(order))} · ${formatClockTime(startMs)} · ${phaseText}</div>
+                        <div class="kds-sheet-title">${escapeHtml(customer.name || 'Sin nombre')}</div>
+                    </div>
+                    <button type="button" class="kds-tool" onclick="closeOrderDetails()" aria-label="Cerrar"><i class="fas fa-xmark"></i></button>
+                </div>
+                <div class="kds-sheet-body">
+                    <section class="kds-section">
+                        <div class="kds-section-title"><span><i class="fas fa-user"></i>Cliente y entrega</span></div>
+                        <div class="kds-rows">
+                            ${phone ? `<div class="kds-row"><span>Teléfono</span><span>${phoneDigits ? `<a class="kds-link" href="tel:${escapeHtml(phoneDigits)}">${escapeHtml(phone)}</a>` : escapeHtml(phone)}</span></div>` : ''}
+                            <div class="kds-row"><span>Entrega</span><span>${deliveryLabel}</span></div>
+                            ${customer.address ? `<div class="kds-address"><i class="fas fa-location-dot mr-1 text-red-400"></i>${escapeHtml(customer.address)}</div>` : ''}
+                            ${reference ? `<div class="kds-row"><span>Referencia</span><span>${escapeHtml(reference)}</span></div>` : ''}
+                        </div>
+                    </section>
+                    <section class="kds-section">
+                        <div class="kds-section-title">
+                            <span><i class="fas fa-receipt"></i>Cobro</span>
+                            <span class="kds-paybadge ${pay.isPaid ? 'paid' : 'unpaid'}"><i class="fas ${pay.isPaid ? 'fa-circle-check' : 'fa-clock'}"></i>${pay.statusText}</span>
+                        </div>
+                        <div class="kds-rows">
+                            ${totals.subtotal > 0 ? `<div class="kds-row"><span>Subtotal</span><span>${money(totals.subtotal)}</span></div>` : ''}
+                            ${totals.discountAmount > 0 ? `<div class="kds-row discount"><span>Descuento${totals.discountReason ? ` (${escapeHtml(totals.discountReason)})` : ''}</span><span>−${money(totals.discountAmount)}</span></div>` : ''}
+                            ${totals.discountCode ? `<div class="kds-row"><span>Cupón</span><span>${escapeHtml(totals.discountCode)}</span></div>` : ''}
+                            ${totals.deliveryFee > 0 ? `<div class="kds-row"><span>Envío</span><span>${money(totals.deliveryFee)}</span></div>` : ''}
+                            <div class="kds-row total"><span>Total</span><span>${money(totals.total)}</span></div>
+                            <div class="kds-row"><span>Método</span><span>${escapeHtml(pay.methodText)}</span></div>
+                            ${pay.cash.paysWith > 0 ? `<div class="kds-row"><span>Paga con</span><span>${money(pay.cash.paysWith)}</span></div>` : ''}
+                            ${pay.cash.change > 0 ? `<div class="kds-row"><span>Cambio</span><span>${money(pay.cash.change)}</span></div>` : ''}
+                        </div>
+                    </section>
+                    ${order.notes ? `
+                    <section class="kds-section">
+                        <div class="kds-section-title"><span><i class="fas fa-note-sticky"></i>Notas del pedido</span></div>
+                        <div class="kds-notes">${escapeHtml(order.notes)}</div>
+                    </section>` : ''}
+                    <section class="kds-section">
+                        <div class="kds-section-title"><span><i class="fas fa-bolt"></i>Acciones</span></div>
+                        ${getActionButtons(order)}
+                    </section>
+                </div>`;
+        }
+
+        function openOrderDetails(orderId) {
+            const order = orders.find(o => o.id === orderId);
+            const sheet = document.getElementById('kds-sheet');
+            if (!order || !sheet) return;
+            kdsSheetOrderId = orderId;
+            document.getElementById('kds-sheet-panel').innerHTML = renderOrderDetails(order);
+            sheet.classList.remove('hidden');
+            document.body.classList.add('kds-sheet-open');
+        }
+
+        function closeOrderDetails() {
+            const sheet = document.getElementById('kds-sheet');
+            kdsSheetOrderId = null;
+            if (sheet) sheet.classList.add('hidden');
+            document.body.classList.remove('kds-sheet-open');
+        }
+
+        // Mantener los detalles al día cuando cambia el pedido (o cerrarlos si ya no está)
+        function refreshOrderDetails() {
+            if (!kdsSheetOrderId) return;
+            const order = orders.find(o => o.id === kdsSheetOrderId);
+            if (!order || isOrderCanceled(order) || String(order.status || '').toLowerCase() === 'delivered') {
+                closeOrderDetails();
+                return;
+            }
+            document.getElementById('kds-sheet-panel').innerHTML = renderOrderDetails(order);
+        }
+
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && kdsSheetOrderId) closeOrderDetails(); });
 
         // Reloj, temporizadores y "más atrasado": se actualizan cada segundo sin redibujar las tarjetas
         function tickKitchenTimers() {
@@ -2481,6 +2719,9 @@
             }
         }
         setInterval(tickKitchenTimers, 1000);
+        document.addEventListener('focusout', () => {
+            setTimeout(() => { if (_kdsRenderPending) displayOrders(); }, 150);
+        });
 
         // Botón de sonido: los navegadores solo dejan sonar alertas después de tocar la pantalla
         function updateSoundButton() {
@@ -3475,20 +3716,28 @@
             if (!order || !order.customer) return;
 
             const coords = order.customer.coordinates;
-            let url = '';
+            let destination = '';
 
             if (coords && typeof coords.lat === 'number' && typeof coords.lng === 'number') {
-                const q = `${coords.lat},${coords.lng}`;
-                url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
+                destination = `${coords.lat},${coords.lng}`;
             } else if (order.customer.address) {
-                url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.customer.address)}`;
+                destination = String(order.customer.address);
             } else {
                 showNotification('Este pedido no tiene dirección para mostrar en el mapa', 'error');
                 return;
             }
 
+            // Ruta desde el local hasta el cliente (Maps muestra la distancia y el tiempo)
+            let origin = 'Coahuila 36, 10 de Mayo, 96740 Minatitlán, Veracruz';
+            try {
+                const cfg = getRuntimeRestaurantConfig();
+                const addr = cfg && cfg.contact && cfg.contact.address;
+                if (addr && addr.fullAddress) origin = String(addr.fullAddress);
+            } catch (_) {}
+            const url = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&travelmode=driving`;
+
             window.open(url, '_blank');
-            showNotification('Abriendo ubicación en Google Maps', 'success');
+            showNotification('Abriendo la ruta en Google Maps', 'success');
         }
 
         // Contactar cliente por WhatsApp

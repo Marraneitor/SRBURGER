@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>WhatsApp API oficial (coexistencia)</title>
+
+  <!-- Dark mode init (antes del render) -->
+  <script>
+    (function () {
+      const t = localStorage.getItem('sr_theme');
+      if (t === 'light') document.documentElement.classList.remove('dark');
+      else document.documentElement.classList.add('dark');
+    })();
+  </script>
+
+  <!-- Tailwind CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    window.tailwind && (window.tailwind.config = {
+      darkMode: 'class',
+      theme: { extend: { fontFamily: { poppins: ['Poppins', 'sans-serif'], inter: ['Inter', 'sans-serif'] } } }
+    });
+  </script>
+
+  <!-- Fuentes -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:wght@700;800&display=swap" rel="stylesheet">
+  <!-- Font Awesome -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+
+  <style>
+    :root {
+      --primary-gold: #16A34A;
+      --primary-gold-dark: #15803D;
+      --transition: all 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      --shadow-hover: 0 18px 45px rgba(15, 23, 42, 0.14);
+    }
+    body { font-family: 'Inter', sans-serif; }
+    h1, h2, h3 { font-family: 'Poppins', sans-serif; }
+    .glass-effect {
+      background: rgba(255, 255, 255, 0.85);
+      backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.3);
+    }
+    html.dark .glass-effect {
+      background: rgba(2, 6, 23, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--primary-gold), var(--primary-gold-dark));
+      transition: var(--transition);
+    }
+    .btn-primary:hover:not(:disabled) { transform: translateY(-2px); box-shadow: var(--shadow-hover); }
+    .btn-primary:disabled { opacity: .5; cursor: not-allowed; }
+    @media (prefers-reduced-motion: no-preference) {
+      .fade-in { animation: fadeIn 0.4s ease forwards; }
+    }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+  </style>
+</head>
+<body class="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100">
+  <main class="max-w-2xl mx-auto px-4 py-8 md:py-12 space-y-6 fade-in">
+    <header class="space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-green-700 dark:text-green-400">WhatsApp · API oficial</p>
+      <h1 class="text-2xl md:text-3xl font-bold tracking-tight">Conectar el número en coexistencia</h1>
+      <p class="text-base leading-relaxed text-gray-600 dark:text-gray-300">
+        El número de <span data-negocio>el negocio</span> sigue funcionando en la app WhatsApp Business del celular
+        y, al mismo tiempo, el bot contesta por la API oficial de Meta.
+      </p>
+    </header>
+
+    <!-- Estado -->
+    <section class="glass-effect rounded-3xl shadow-md p-5 space-y-3">
+      <div class="flex items-center justify-between gap-4">
+        <h2 class="text-lg font-bold">Estado</h2>
+        <button id="btnRefrescar" type="button"
+          class="inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-semibold bg-gray-200 dark:bg-gray-800 hover:bg-gray-300 dark:hover:bg-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-500 active:scale-95 transition-all duration-200">
+          <i class="fa-solid fa-rotate text-sm"></i> Actualizar
+        </button>
+      </div>
+      <dl id="estado" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm"></dl>
+      <p id="avisoModo" class="hidden text-sm rounded-2xl p-3 bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"></p>
+    </section>
+
+    <!-- Clave de administrador -->
+    <section id="secClave" class="hidden glass-effect rounded-3xl shadow-md p-5 space-y-3">
+      <h2 class="text-lg font-bold">Clave de administrador</h2>
+      <p class="text-sm leading-relaxed text-gray-600 dark:text-gray-300">Es la misma clave que usa Control de envíos. Se guarda solo en este navegador.</p>
+      <form id="formClave" class="flex flex-wrap gap-3">
+        <label for="inpClave" class="sr-only">Clave de administrador</label>
+        <input id="inpClave" type="password" autocomplete="off" required
+          class="flex-1 min-w-0 px-4 py-2 rounded-2xl bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-500 transition-all duration-200">
+        <button id="btnClave" type="submit"
+          class="btn-primary inline-flex items-center gap-2 px-5 py-2 rounded-full text-white font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400 active:scale-95">
+          <i class="fa-solid fa-key text-sm"></i> Guardar
+        </button>
+      </form>
+      <p id="msgClave" class="text-sm text-amber-700 dark:text-amber-300" role="status" aria-live="polite"></p>
+    </section>
+
+    <!-- Paso 1 -->
+    <section class="glass-effect rounded-3xl shadow-md p-5 space-y-3">
+      <h2 class="text-lg font-bold">1. Conectar con Meta</h2>
+      <p class="text-sm leading-relaxed text-gray-600 dark:text-gray-300">
+        Tenga a la mano el celular con la app WhatsApp Business (versión 2.24.17 o más nueva).
+        Meta le va a pedir escanear un código QR desde la app para confirmar.
+      </p>
+      <button id="btnConectar" type="button" disabled
+        class="btn-primary inline-flex items-center gap-2 px-5 py-3 rounded-full text-white font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400 active:scale-95">
+        <i class="fa-brands fa-whatsapp text-xl"></i> Conectar mi número
+      </button>
+      <p id="msgConectar" class="text-sm" role="status" aria-live="polite"></p>
+    </section>
+
+    <!-- Paso 2 -->
+    <section class="glass-effect rounded-3xl shadow-md p-5 space-y-3">
+      <h2 class="text-lg font-bold">2. Traer contactos e historial</h2>
+      <p class="text-sm leading-relaxed text-gray-600 dark:text-gray-300">
+        Meta solo deja hacer esto <strong>una vez</strong> y dentro de las <strong>24 horas</strong> después de conectar.
+        Deje la app de WhatsApp Business abierta en el celular mientras se sincroniza.
+      </p>
+      <div class="flex flex-wrap gap-3">
+        <button id="btnContactos" type="button" disabled
+          class="inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-semibold bg-gray-200 dark:bg-gray-800 hover:bg-gray-300 dark:hover:bg-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-500 active:scale-95 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed">
+          <i class="fa-solid fa-address-book text-sm"></i> Sincronizar contactos
+        </button>
+        <button id="btnHistorial" type="button" disabled
+          class="inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-semibold bg-gray-200 dark:bg-gray-800 hover:bg-gray-300 dark:hover:bg-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-500 active:scale-95 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed">
+          <i class="fa-solid fa-clock-rotate-left text-sm"></i> Sincronizar historial (6 meses)
+        </button>
+      </div>
+      <p id="msgSync" class="text-sm" role="status" aria-live="polite"></p>
+    </section>
+
+    <!-- Paso 3 -->
+    <section class="glass-effect rounded-3xl shadow-md p-5 space-y-3">
+      <h2 class="text-lg font-bold">3. Probar</h2>
+      <ul class="text-sm leading-relaxed text-gray-600 dark:text-gray-300 list-disc pl-5 space-y-1">
+        <li>Desde otro celular escriba "hola" al número del negocio: el bot debe contestar.</li>
+        <li>Conteste a mano desde la app del negocio: el bot se calla 2 horas en ese chat.</li>
+        <li>Escriba <code>-reset</code> en el chat para empezar de nuevo como cliente nuevo.</li>
+      </ul>
+      <button id="btnVerificar" type="button" disabled
+        class="inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-semibold bg-gray-200 dark:bg-gray-800 hover:bg-gray-300 dark:hover:bg-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-500 active:scale-95 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed">
+        <i class="fa-solid fa-circle-check text-sm"></i> Verificar con Meta
+      </button>
+      <pre id="msgVerificar" class="text-xs whitespace-pre-wrap break-words"></pre>
+    </section>
+  </main>
+
+  <script type="module">
+    import { RESTAURANT_CONFIG } from './config/business-config.js';
+
+    document.querySelectorAll('[data-negocio]').forEach(el => { el.textContent = RESTAURANT_CONFIG.name; });
+    document.title = `WhatsApp API oficial · ${RESTAURANT_CONFIG.name}`;
+
+    const $ = id => document.getElementById(id);
+    let cfg = null;
+    let estado = null;
+
+    // ── Clave de administrador (misma que usa Control de envíos) ──
+    function getAdminKey() {
+      try { return localStorage.getItem('sr_admin_key') || ''; } catch (_) { return ''; }
+    }
+    function pedirClave(msg) {
+      $('secClave').classList.remove('hidden');
+      $('msgClave').textContent = msg || '';
+    }
+    $('formClave').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const entered = $('inpClave').value.trim();
+      if (!entered) return;
+      try { localStorage.setItem('sr_admin_key', entered); } catch (_) {}
+      $('inpClave').value = '';
+      $('secClave').classList.add('hidden');
+      cargar();
+    });
+
+    async function api(method, url, body) {
+      const key = getAdminKey();
+      if (!key) { pedirClave(''); throw new Error('Escriba la clave de administrador.'); }
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json', 'x-admin-key': key },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (res.status === 401) {
+        try { localStorage.removeItem('sr_admin_key'); } catch (_) {}
+        pedirClave('La clave no es correcta. Intente de nuevo.');
+        throw new Error('Clave de administrador incorrecta.');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || `Error ${res.status}`);
+      return data;
+    }
+
+    const fmtFecha = ts => ts ? new Date(ts).toLocaleString('es-MX') : '—';
+    function fila(label, value, ok) {
+      const color = ok === true ? 'text-green-600 dark:text-green-400' : ok === false ? 'text-amber-600 dark:text-amber-300' : '';
+      return `<div class="rounded-2xl bg-white/60 dark:bg-gray-900/60 p-3 shadow-sm">
+        <dt class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">${label}</dt>
+        <dd class="mt-1 font-semibold ${color}">${value}</dd></div>`;
+    }
+    const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    async function cargar() {
+      try {
+        cfg = await (await fetch('/api/whatsapp/cloud/config')).json();
+      } catch (_) { cfg = null; }
+
+      const aviso = $('avisoModo');
+      if (!cfg || cfg.mode !== 'cloud') {
+        aviso.textContent = 'El servidor sigue en modo QR (Baileys). Ponga WA_MODE=cloud en el archivo .env y reinicie con npm start.';
+        aviso.classList.remove('hidden');
+        $('estado').innerHTML = fila('Modo', 'QR (Baileys)', false);
+        return;
+      }
+      if (!cfg.listo) {
+        aviso.textContent = 'Faltan META_APP_ID, META_APP_SECRET o WA_ES_CONFIG_ID en el .env.';
+        aviso.classList.remove('hidden');
+      } else aviso.classList.add('hidden');
+
+      try { estado = await api('GET', '/api/whatsapp/cloud/status'); }
+      catch (e) { $('estado').innerHTML = fila('Error', escapeHtml(e.message), false); return; }
+
+      const s = estado.sincronizacion || {};
+      $('estado').innerHTML = [
+        fila('Número conectado', estado.configurado ? escapeHtml(estado.telefono ? '+' + estado.telefono : estado.phoneNumberId) : 'Todavía no', estado.configurado),
+        fila('Conectado el', fmtFecha(estado.altaEn)),
+        fila('Último aviso de Meta', fmtFecha(estado.ultimoWebhook), estado.ultimoWebhook ? true : undefined),
+        fila('Firma del webhook', estado.appSecret && estado.verifyToken ? 'Configurada' : 'Falta en .env', estado.appSecret && estado.verifyToken),
+        fila('Contactos', escapeHtml(s.contacts?.estado || 'sin pedir')),
+        fila('Historial', escapeHtml(s.history ? `${s.history.estado}${s.history.progreso !== undefined ? ` (${s.history.progreso}%)` : ''}` : 'sin pedir')),
+        fila('Grupos (cocina/repartidores)', estado.gruposConectados ? 'Conectados' : 'No (API oficial no manda a grupos)', estado.gruposConectados),
+        estado.ultimoError ? fila('Último error', escapeHtml(estado.ultimoError.message), false) : '',
+      ].join('');
+
+      $('btnConectar').disabled = !cfg.listo;
+      const dentro24h = estado.altaEn && (Date.now() - estado.altaEn) < 24 * 3600 * 1000;
+      $('btnContactos').disabled = !estado.configurado || !dentro24h || !!s.contacts?.solicitado;
+      $('btnHistorial').disabled = !estado.configurado || !dentro24h || !!s.history?.solicitado;
+      $('btnVerificar').disabled = !estado.configurado;
+      if (cfg.listo) cargarSdk();
+    }
+
+    // ── Embedded Signup (Facebook SDK) ──
+    let sdkCargado = false;
+    function cargarSdk() {
+      if (sdkCargado) return;
+      sdkCargado = true;
+      window.fbAsyncInit = function () {
+        window.FB.init({ appId: cfg.appId, autoLogAppEvents: true, xfbml: false, version: cfg.graphVersion });
+      };
+      const s = document.createElement('script');
+      s.src = 'https://connect.facebook.net/es_LA/sdk.js';
+      s.async = true; s.defer = true; s.crossOrigin = 'anonymous';
+      document.body.appendChild(s);
+    }
+
+    // El código de Meta caduca en ~30 s: se manda en cuanto llegan code + ids
+    const alta = { code: null, waba_id: null, phone_number_id: null, enviado: false };
+    async function intentarAlta() {
+      if (alta.enviado || !alta.code || !alta.waba_id || !alta.phone_number_id) return;
+      alta.enviado = true;
+      $('msgConectar').textContent = 'Guardando la conexión…';
+      try {
+        const r = await api('POST', '/api/whatsapp/cloud/onboard', { code: alta.code, waba_id: alta.waba_id, phone_number_id: alta.phone_number_id });
+        const n = r.numero || {};
+        $('msgConectar').textContent = `✅ Listo: ${n.display_phone_number || ''} ${n.is_on_biz_app ? '(coexistencia activa)' : ''}. Ahora haga el paso 2.`;
+        await cargar();
+      } catch (e) {
+        alta.enviado = false;
+        $('msgConectar').textContent = `❌ ${e.message}`;
+      }
+    }
+
+    window.addEventListener('message', (event) => {
+      if (!/(^|\.)facebook\.com$/.test(new URL(event.origin).hostname)) return;
+      let data;
+      try { data = JSON.parse(event.data); } catch (_) { return; }
+      if (data?.type !== 'WA_EMBEDDED_SIGNUP') return;
+      if (data.event === 'CANCEL') {
+        $('msgConectar').textContent = `Se canceló el alta${data.data?.current_step ? ` (en el paso ${data.data.current_step})` : ''}.`;
+        return;
+      }
+      if (data.event === 'ERROR') {
+        $('msgConectar').textContent = `❌ Meta reportó un error: ${data.data?.error_message || ''}`;
+        return;
+      }
+      if (/^FINISH/.test(data.event || '')) {
+        alta.waba_id = data.data?.waba_id || null;
+        alta.phone_number_id = data.data?.phone_number_id || null;
+        intentarAlta();
+      }
+    });
+
+    $('btnConectar').addEventListener('click', () => {
+      if (!window.FB) { $('msgConectar').textContent = 'Cargando Facebook… intente de nuevo en unos segundos.'; return; }
+      $('msgConectar').textContent = 'Siga los pasos en la ventana de Meta…';
+      window.FB.login((response) => {
+        if (response?.authResponse?.code) {
+          alta.code = response.authResponse.code;
+          intentarAlta();
+          // Meta a veces reutiliza el permiso anterior y no muestra los pasos de WhatsApp
+          setTimeout(() => {
+            if (alta.enviado || alta.waba_id) return;
+            alta.code = null;
+            $('msgConectar').textContent = 'Meta cerró la ventana sin mostrar los pasos de WhatsApp. Pulse de nuevo y elija "Editar configuración" en vez de "Continuar como…".';
+          }, 4000);
+        } else if (!alta.enviado) {
+          $('msgConectar').textContent = 'No se completó el inicio de sesión con Meta.';
+        }
+      }, {
+        config_id: cfg.configId,
+        response_type: 'code',
+        override_default_response_type: true,
+        extras: { setup: {}, featureType: 'whatsapp_business_app_onboarding', sessionInfoVersion: '3' },
+      });
+    });
+
+    async function sincronizar(tipo) {
+      const nombre = tipo === 'history' ? 'historial' : 'contactos';
+      $('msgSync').textContent = `Pidiendo ${nombre}…`;
+      try {
+        await api('POST', '/api/whatsapp/cloud/sync', { tipo });
+        $('msgSync').textContent = `✅ Pedido. Los ${nombre} van llegando en los próximos minutos.`;
+      } catch (e) { $('msgSync').textContent = `❌ ${e.message}`; }
+      cargar();
+    }
+    $('btnContactos').addEventListener('click', () => sincronizar('contacts'));
+    $('btnHistorial').addEventListener('click', () => sincronizar('history'));
+
+    $('btnVerificar').addEventListener('click', async () => {
+      $('msgVerificar').textContent = 'Consultando…';
+      try {
+        const r = await api('GET', '/api/whatsapp/cloud/status?meta=1');
+        const n = r.numero || {};
+        $('msgVerificar').textContent = r.numeroError
+          ? `❌ ${r.numeroError}`
+          : `Número: ${n.display_phone_number}\nNombre: ${n.verified_name}\nEn la app Business: ${n.is_on_biz_app ? 'sí' : 'no'}\nPlataforma: ${n.platform_type}\nCalidad: ${n.quality_rating || '—'}\n\n${n.is_on_biz_app && n.platform_type === 'CLOUD_API' ? '✅ Coexistencia activa' : '⚠️ Todavía no está en coexistencia'}`;
+      } catch (e) { $('msgVerificar').textContent = `❌ ${e.message}`; }
+    });
+
+    $('btnRefrescar').addEventListener('click', cargar);
+    cargar();
+  </script>
+</body>
+</html>

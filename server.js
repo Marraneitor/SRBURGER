@@ -8,10 +8,12 @@ const express = require('express');
 const cors = require('cors');
 const dotenv = require('dotenv');
 const firebaseAdmin = require('firebase-admin');
-const { getInstance: getWAService } = require('./services/whatsapp');
 
-// Cargar siempre el .env del directorio del proyecto (evita fallos si se ejecuta desde otra ruta)
+// Cargar siempre el .env del directorio del proyecto (evita fallos si se ejecuta desde otra ruta).
+// Va ANTES de cargar services/whatsapp: ese módulo lee WA_MODE al cargarse.
 dotenv.config({ path: nodePath.join(__dirname, '.env') });
+
+const { getInstance: getWAService } = require('./services/whatsapp');
 
 const app = express();
 const DEFAULT_PORT = Number(process.env.PORT) || 3000;
@@ -89,7 +91,11 @@ function computePointsFromOrderData(orderData) {
 // CORS — restringir a ALLOWED_ORIGIN en producción
 const ALLOWED_ORIGIN = (process.env.ALLOWED_ORIGIN || '').trim();
 app.use(cors(ALLOWED_ORIGIN ? { origin: ALLOWED_ORIGIN } : undefined));
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({
+  limit: '1mb',
+  // El webhook de Meta necesita el cuerpo tal cual para validar la firma X-Hub-Signature-256
+  verify: (req, _res, buf) => { if (req.originalUrl.startsWith('/api/whatsapp/cloud/webhook')) req.rawBody = buf; },
+}));
 
 // Rate limiting global (en memoria, funciona en servidor local persistente)
 const _globalRateLimit = new Map();
@@ -186,6 +192,16 @@ setInterval(() => {
 
 // Serve static files from the project root
 const staticRoot = __dirname;
+// Nunca servir datos locales ni código del servidor (tokens de WhatsApp, chats, credenciales).
+// Importante si el servidor se expone a internet con un túnel para el webhook de Meta.
+const _privateStaticRe = /^\/(data|services|node_modules|scripts|\.git)(\/|$)|^\/(server\.js|package(-lock)?\.json)$/i;
+app.use((req, res, next) => {
+  let p = req.path;
+  try { p = decodeURIComponent(p); } catch (_) { return res.sendStatus(400); }
+  p = p.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  if (_privateStaticRe.test(p)) return res.sendStatus(404);
+  next();
+});
 app.use(express.static(staticRoot));
 
 // Root route: serve paginaburger.html if present, otherwise index.html
@@ -1950,6 +1966,91 @@ app.delete('/api/whatsapp/menu-images/:filename', requireAdminKey, (req, res) =>
 });
 
 // GET /api/whatsapp/groups — lista de grupos (solo si está conectado)
+// ═══════════════════════════════════════════════════════════════════════════
+// ─── API oficial de WhatsApp (Meta Cloud API) en coexistencia ─────────────
+//     Solo activa con WA_MODE=cloud. Ver services/wa-cloud.js y wa-coexistencia.html
+// ═══════════════════════════════════════════════════════════════════════════
+function _waCloudOrFail(res) {
+  const wa = getWAService();
+  if (!wa.cloud) {
+    res.status(409).json({ ok: false, error: 'El servidor está en modo Baileys. Pon WA_MODE=cloud en el .env y reinicia.' });
+    return null;
+  }
+  return wa;
+}
+
+// Verificación del webhook (Meta hace GET con hub.challenge al guardar la URL)
+app.get('/api/whatsapp/cloud/webhook', (req, res) => {
+  const wa = getWAService();
+  const challenge = wa.cloud ? wa.cloud.verifyChallenge(req.query || {}) : null;
+  if (challenge === null) return res.sendStatus(403);
+  res.status(200).type('text/plain').send(challenge);
+});
+
+// Eventos de Meta: mensajes, ecos de la app (coexistencia), historial y contactos
+app.post('/api/whatsapp/cloud/webhook', rateLimitMiddleware(600, 60 * 1000), (req, res) => {
+  const wa = getWAService();
+  if (!wa.cloud) return res.sendStatus(404);
+  if (!wa.cloud.verifySignature(req.rawBody, req.get('x-hub-signature-256'))) {
+    console.warn('[WA cloud] Webhook con firma inválida (revisa META_APP_SECRET)');
+    return res.sendStatus(401);
+  }
+  // Responder rápido: Meta reintenta si tardamos
+  res.sendStatus(200);
+  wa.cloud.handleWebhook(req.body).catch(e => console.error('[WA cloud] webhook:', e.message));
+});
+
+// Datos públicos para la página de alta (App ID y config de Embedded Signup; sin secretos)
+app.get('/api/whatsapp/cloud/config', (_req, res) => {
+  const wa = getWAService();
+  res.json({
+    ok: true,
+    mode: wa.mode,
+    ...(wa.cloud ? wa.cloud.publicConfig() : {}),
+  });
+});
+
+// Estado de la conexión con la API
+app.get('/api/whatsapp/cloud/status', requireAdminKey, async (req, res) => {
+  const wa = _waCloudOrFail(res);
+  if (!wa) return;
+  const out = { ok: true, ...wa.cloud.status(), gruposConectados: wa._groupsReady };
+  if (req.query.meta === '1' && wa.cloud.isConfigured()) {
+    try { out.numero = await wa.cloud.checkNumber(); }
+    catch (e) { out.numeroError = e.message; }
+  }
+  res.json(out);
+});
+
+// Termina el alta de Embedded Signup (code → token, suscribir webhooks, guardar)
+app.post('/api/whatsapp/cloud/onboard', requireAdminKey, async (req, res) => {
+  const wa = _waCloudOrFail(res);
+  if (!wa) return;
+  try {
+    const clean = v => String(v || '').replace(/[^0-9A-Za-z_\-.]/g, '').slice(0, 512);
+    const { code, waba_id: wabaId, phone_number_id: phoneNumberId } = req.body || {};
+    const info = await wa.cloud.completeOnboarding({ code: clean(code), wabaId: clean(wabaId), phoneNumberId: clean(phoneNumberId) });
+    wa.onCloudConfigured();
+    res.json({ ok: true, numero: info });
+  } catch (e) {
+    console.error('[WA cloud] Alta:', e.message);
+    res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+// Pedir a Meta contactos e historial de la app (una vez por alta, dentro de 24 h)
+app.post('/api/whatsapp/cloud/sync', requireAdminKey, async (req, res) => {
+  const wa = _waCloudOrFail(res);
+  if (!wa) return;
+  const kind = (req.body && req.body.tipo) === 'history' ? 'history' : 'contacts';
+  try {
+    const data = await wa.cloud.requestSync(kind);
+    res.json({ ok: true, tipo: kind, requestId: data.request_id || null });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
 app.get('/api/whatsapp/groups', async (_req, res) => {
   try {
     const wa = getWAService();
@@ -2099,5 +2200,13 @@ app.listen(PORT, '0.0.0.0', () => {
   printAddresses(PORT);
   // Iniciar servicio de WhatsApp al arrancar
   try { getWAService().init(); } catch (e) { console.error('WhatsApp init error:', e.message); }
+  // Túnel automático del webhook (WA_TUNNEL=cloudflared): avisa a Meta cada vez que cambia la dirección
+  try {
+    const wa = getWAService();
+    if (wa.cloud) {
+      const { startWebhookTunnel } = require('./services/wa-tunnel');
+      startWebhookTunnel({ port: PORT, onUrl: (url) => wa.cloud.setWebhookUrl(url) });
+    }
+  } catch (e) { console.error('Túnel init error:', e.message); }
 });
 
