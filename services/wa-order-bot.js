@@ -126,6 +126,12 @@ const GENERIC_TYPES = [
   { tipo: 'postre', re: /\b(?:postres?|cheesecakes?|chesscakes?)\b/g },
 ];
 const MAIN_TYPES = ['burger', 'hotdog', 'combo', 'boneles'];
+// Postres: "¿tienen postres?", "un pay de queso", "algo dulce" (no "BBQ dulce": esa es salsa)
+const DESSERT_RE = /\b(?:postre(?:s|cito|citos)?|pastel(?:es|ito|itos)?|pays?|pai(?:es)? de|ch(?:ee?|i)s+e?\s?[ck](?:ei|a|e)?[ck]\w*|brownies?|brownis|flan(?:es)?|helados?|gelatinas?|galletas?|churros?|crepas?|cupcakes?|algo (?:de |para lo )?dulce)\b/;
+// Lo que va antes de la palabra cuando NO lo quiere: "sin postre", "ni postre", "no quiero postre"
+// ("¿no tienen postres?" sí es pregunta)
+const DESSERT_NEG_RE = /(?:\b(?:sin|ni|nada de)|\bno(?! (?:tienen|tiene|tendran|hay|habra|venden|manejan|hacen|preparan|traen)\b)(?:\s+\w+){0,2})\s*$/;
+const NO_DESSERTS = 'Por ahora no tenemos postres 😔';
 // Palabras de una dirección (para no confundir "y una coca" con la dirección)
 const ADDRESS_WORD_RE = /\b(?:calle|av|avenida|col|colonia|fracc\w*|privada|priv|cerrada|andador|callejon|manzana|mz|lote|lt|numero|num|entre|esquina|esq|frente|casa|depto|departamento|edificio|interior|int|cp|referencia|porton|barrio|ejido|carretera|km|blvd|boulevard|bulevar|infonavit|unidad|sector|zona|centro|local|tienda|iglesia|escuela|parque)\b|#/;
 const EDIT_HINT_RE = /\b(?:quita\w*|quite\w*|cambia\w*|cambie\w*|sustitu\w+|ree?mplaz\w+|intercambi\w+|agrega\w*|anade\w*|falt[ao]\w*|mejor|cancela\w*|ya\s+no)\b/;
@@ -513,6 +519,45 @@ class OrderBot {
     if (['burger', 'hotdog'].includes(p.tipo) && tiposPapas.length) txt += `\n🍟 No incluye papas: puede agregarle ${tiposPapas.map(v => v.toLowerCase()).join(' o ')} con cheddar por +${fmt(this._price('papas_burger'))}.`;
     if (!parser.isAvailable(p)) txt = `Por ahora no tenemos *${p.nombre}* 😔`;
     return txt;
+  }
+
+  // ── Postres ────────────────────────────────────────────────────────────
+  /** ¿Hay algún postre a la venta? En el Admin se pueden ocultar todos. */
+  _dessertsAvailable() {
+    return (this.menu.productos || []).some(p => p.tipo === 'postre' && parser.isAvailable(p));
+  }
+
+  /**
+   * "¿Tienen postres?", "un pay de queso", "algo dulce" cuando no hay ningún postre a la venta.
+   * Devuelve null si no habla de postres, si sí hay, si dice que no quiere ("sin postre") o si
+   * nombró uno del menú (ese se avisa como cualquier producto oculto: "Por ahora no tenemos…").
+   * `only`: en el mismo mensaje no pide ni cambia nada más.
+   */
+  _noDessert(st, text, t) {
+    const n = parser.normalize(text);
+    const src = DESSERT_RE.test(t) ? t : n;
+    const m = DESSERT_RE.exec(src);
+    if (!m || this._dessertsAvailable()) return null;
+    if (!/\?/.test(String(text || '')) && DESSERT_NEG_RE.test(src.slice(0, m.index))) return null;
+    const lines = parser.parseOrderText(this.menu, text);
+    if (lines.some(l => this._product(l.key)?.tipo === 'postre')) return null;
+    return { only: !lines.length && !this._looksLikeOrderEdit(st, text, t) };
+  }
+
+  /** Dice que no hay postres y repite lo que se le estaba preguntando. */
+  async _answerNoDessert(chat, st) {
+    switch (st.state) {
+      case 'idle': return this._start(chat, st, '', NO_DESSERTS);
+      case 'ask_name': return this._say(chat, `${NO_DESSERTS}\n¿Me regala su nombre, por favor? 😊`);
+      case 'ask_option': {
+        const line = (st.cart || [])[st.asking?.idx];
+        if (line) return this._say(chat, `${NO_DESSERTS}\n${this._questionFor(line, st.asking.what, st)}`);
+        break;
+      }
+      case 'ask_address': return this._say(chat, `${NO_DESSERTS} ¿Me comparte su ubicación 📍 o su dirección?`);
+      default: break;
+    }
+    return this._say(chat, (st.cart || []).length ? `${NO_DESSERTS} ¿Algo más, o es todo?` : `${NO_DESSERTS} ¿Qué otra cosa se le antoja? 😋`);
   }
 
   /** Preguntas: "¿qué trae la premium?", "¿traen papas?", "¿cuánto cuesta el combo duo?" */
@@ -1737,7 +1782,7 @@ class OrderBot {
       text,
       negocio: this.menu.negocio,
       menuText: this._menuTextForAI(),
-      rulesText: `- ${this._papasRule().replace(/[*🍟]/g, '').replace(/\n/g, '\n- ')}${this._mitadRule() ? `\n- ${this._mitadRule()}` : ''}${this._salsaRule(true) ? `\n- ${this._salsaRule(true)}` : ''}\n- ${this._comboRule().replace(/[*👍]/g, '')} Si lo nuevo cuesta menos, el precio del combo no baja.`,
+      rulesText: `- ${this._papasRule().replace(/[*🍟]/g, '').replace(/\n/g, '\n- ')}${this._mitadRule() ? `\n- ${this._mitadRule()}` : ''}${this._salsaRule(true) ? `\n- ${this._salsaRule(true)}` : ''}\n- ${this._comboRule().replace(/[*👍]/g, '')} Si lo nuevo cuesta menos, el precio del combo no baja.${this._dessertsAvailable() ? '' : '\n- Por ahora no hay postres (ni pay, pastel o cheesecake): si pide o pregunta por uno, dígale amablemente que por ahora no tenemos postres.'}`,
       scheduleText: SCHEDULE_TEXT,
       cartText: cart,
       stateText,
@@ -2134,15 +2179,25 @@ class OrderBot {
         }
       }
 
+      // "¿Tienen postres?" sin ninguno a la venta (ocultos en el Admin): se le dice y se sigue
+      let startNote = null;
+      if (['idle', 'ask_name', 'ordering', 'more', 'ask_option'].includes(st.state)) {
+        const postre = this._noDessert(st, text, t);
+        if (postre && postre.only) { await this._answerNoDessert(chat, st); return this._touch(st); }
+        // También pidió otra cosa: el aviso va primero (con el saludo, si apenas empieza)
+        if (postre && st.state === 'idle') startNote = NO_DESSERTS;
+        else if (postre && st.state !== 'ask_name') await this._say(chat, NO_DESSERTS);
+      }
+
       // Preguntas sobre el menú (qué trae, cuánto cuesta, si incluye papas)
       if (['idle', 'ordering', 'more', 'ask_option'].includes(st.state) && await this._maybeAnswer(chat, st, text, t)) {
-        if (st.state === 'idle') await this._start(chat, st, '');
+        if (st.state === 'idle') await this._start(chat, st, '', startNote);
         else if (st.state === 'ask_option' && st.cart[st.asking?.idx]) await this._say(chat, this._questionFor(st.cart[st.asking.idx], st.asking.what, st));
         return this._touch(st);
       }
 
       switch (st.state) {
-        case 'idle': await this._start(chat, st, text); break;
+        case 'idle': await this._start(chat, st, text, startNote); break;
         case 'ask_name': await this._onName(chat, st, text); break;
         case 'ordering': await this._onOrdering(chat, st, text, t); break;
         case 'ask_option': await this._onOption(chat, st, text, t); break;
@@ -2328,10 +2383,11 @@ class OrderBot {
   }
 
   // ── Pasos ─────────────────────────────────────────────────────────────
-  async _start(chat, st, text) {
+  /** @param {string|null} note aviso que va antes de la primera pregunta ("Por ahora no tenemos postres") */
+  async _start(chat, st, text, note = null) {
     st.cart = [];
     st.fails = 0;
-    st.pendingNote = null;
+    st.pendingNote = note || null;
     st.declined = [];
     st.orderNote = null;
     // "una premium sin cebolla, sin papas": lo que dice que NO quiere no se anota
@@ -2349,7 +2405,9 @@ class OrderBot {
 
     if (!st.name) {
       st.state = 'ask_name';
-      await this._say(chat, `¡Hola! 😊 Bienvenido a *${this.menu.negocio}* 🍔\n¿Me regala su nombre?`);
+      // El aviso se da desde el saludo (lo demás de pendingNote se dice al anotar)
+      if (note && st.pendingNote) st.pendingNote = st.pendingNote.split('\n').filter(x => x !== note).join('\n') || null;
+      await this._say(chat, `¡Hola! 😊 Bienvenido a *${this.menu.negocio}* 🍔${note ? `\n${note}` : ''}\n¿Me regala su nombre?`);
       return;
     }
     const first = st.name.split(' ')[0];
@@ -3296,6 +3354,10 @@ class OrderBot {
     const editable = !ADDRESS_WORD_RE.test(t);
     const toMore = () => { st.state = 'more'; return this._onMore(chat, st, text, parser.fixTypos(this.menu, t)); };
     if (editable) {
+      // "¿Tienen postres?", "y un pay de queso": no hay; se le vuelve a pedir la dirección
+      const postre = !hasDigit ? this._noDessert(st, text, parser.fixTypos(this.menu, t)) : null;
+      if (postre && postre.only) return this._answerNoDessert(chat, st);
+      if (postre) await this._say(chat, NO_DESSERTS);
       // Pregunta del menú a media dirección ("¿la premium trae tocino?"): se contesta como en "¿algo más?"
       st.state = 'more';
       st.lastAsked = null;

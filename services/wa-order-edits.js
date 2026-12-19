@@ -168,7 +168,9 @@ function classify(t, items, skip = []) {
 // ── Indicaciones para la cocina ("sin cebolla") ─────────────────────────
 // Después de "sin": palabras que no son un ingrediente
 const NOTE_STOP = new Set(['azucar', 'problema', 'problemas', 'prisa', 'pena', 'cuidado', 'duda', 'dudas', 'mas', 'envio', 'cambio', 'cambios', 'cobrar',
-  'costo', 'falta', 'embargo', 'que', 'eso', 'esa', 'ese', 'esto', 'querer', 'compromiso', 'molestar', 'ofender']);
+  'costo', 'falta', 'embargo', 'que', 'eso', 'esa', 'ese', 'esto', 'querer', 'compromiso', 'molestar', 'ofender',
+  // "es todo, sin postre": no es una indicación para la cocina
+  'postre', 'postres', 'pastel', 'pay', 'flan', 'helado', 'cheesecake', 'chesscake', 'brownie', 'gelatina', 'galletas', 'churros', 'crepas']);
 const NOT_INGREDIENT = new Set(['un', 'una', 'unos', 'unas', 'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'quiero', 'dame', 'deme', 'ponme',
   'agrega', 'agregame', 'tambien', 'ademas', 'con', 'sin', 'para', 'por', 'porfa', 'porfis', 'favor', 'gracias', 'es', 'seria', 'serian',
   'mas', 'todo', 'eso', 'otra', 'otro', 'y', 'o', 'ni', 'el', 'la', 'los', 'las', 'mi', 'su', 'me', 'le', 'que', 'ya', 'solo', 'mejor',
