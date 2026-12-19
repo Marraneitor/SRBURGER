@@ -237,7 +237,7 @@ class OrderBot {
     const rows = this.menu.productos
       .filter(p => p.tipo === 'burger' && parser.isAvailable(p))
       .map(p => `• *${p.nombre.replace(/^Hamburguesa\s+/i, '')}* ${fmt(p.precio)}`);
-    return `Con gusto 🍔 ¿De cuál hamburguesa le gustaría?\n${rows.join('\n')}`;
+    return `Con gusto 🍔 ¿De cuál?\n${rows.join('\n')}`;
   }
 
   /** ¿Pidió "hamburguesa(s)" en general, sin que se reconociera ninguna del menú? Guarda la cantidad. */
@@ -422,7 +422,7 @@ class OrderBot {
     // Pruebas: "-reset" olvida la conversación y lo trata como cliente nuevo
     if (RESET_TEST_RE.test(String(text || ''))) {
       this._testReset(chat);
-      try { await this._say(chat, '🔄 Listo, olvidé esta conversación (modo prueba). Escribe algo para empezar como cliente nuevo.'); } catch (_) {}
+      try { await this._say(chat, '🔄 Listo, olvidé esta conversación (modo prueba). Escriba algo para empezar como cliente nuevo.'); } catch (_) {}
       return true;
     }
     if (chat.botPaused) return true;
@@ -464,7 +464,8 @@ class OrderBot {
     if (st.state === 'done' && age > DONE_QUIET_MS) this._reset(st);
 
     const loc = m?.message?.locationMessage || m?.message?.liveLocationMessage || null;
-    const t = parser.normalize(text);
+    // Con faltas de ortografía corregidas hacia el menú ("efetivo", "amburgesa"); el nombre y la dirección se dejan tal cual
+    const t = ['ask_name', 'ask_address'].includes(st.state) ? parser.normalize(text) : parser.fixTypos(this.menu, parser.normalize(text));
     if (!t && !loc) return true; // stickers, audios… los ve Joel
 
     try {
@@ -583,15 +584,15 @@ class OrderBot {
 
     if (!st.name) {
       st.state = 'ask_name';
-      await this._say(chat, `¡Hola! Sí, por supuesto 😊 Un gusto atenderle en *${this.menu.negocio}* 🍔\n¿Me regala su nombre?`);
+      await this._say(chat, `¡Hola! 😊 Bienvenido a *${this.menu.negocio}* 🍔\n¿Me regala su nombre?`);
       return;
     }
     const first = st.name.split(' ')[0];
     if (st.cart.length) {
-      await this._say(chat, `¡Hola, ${first}! 👋 Un gusto atenderle.`);
+      await this._say(chat, `¡Hola, ${first}! 👋`);
       await this._askPendingOrMore(chat, st);
     } else {
-      await this._say(chat, `¡Hola, ${first}! 👋 Sí, por supuesto, un gusto atenderle. Le paso el menú 👇`);
+      await this._say(chat, `¡Hola, ${first}! 👋 Le paso el menú 👇`);
       await this._askOrder(chat, st);
     }
   }
@@ -606,11 +607,11 @@ class OrderBot {
       await this._say(chat, note + this._burgerListQuestion());
       return;
     }
-    await this._say(chat, note + '¿Qué le gustaría pedir? 😋\nPuede escribirlo así: _1 Premium con papas_');
+    await this._say(chat, note + '¿Qué se le antoja? 😋');
   }
 
   async _onName(chat, st, text) {
-    const lines = parser.parseOrderText(this.menu, text);
+    const lines = parser.parseOrderText(this.menu, text, { fuzzy: false }); // un nombre no se "corrige" hacia el menú
     if (lines.length) {
       this._take(st, lines);
       await this._say(chat, '¡Anotado! 📝 ¿A nombre de quién?');
@@ -665,7 +666,7 @@ class OrderBot {
         return;
       }
       if (await this._tryAI(chat, st, text)) return;
-      return this._notUnderstood(chat, st, 'No lo encontré en el menú 😅 Escríbelo como aparece, ej: *1 Premium* o *Combo Duo*.');
+      return this._notUnderstood(chat, st, 'Perdón, no lo encontré en el menú 😅 ¿Me lo escribe como aparece? Ej: *1 Premium*.');
     }
     st.fails = 0;
     this._take(st, lines);
@@ -870,7 +871,9 @@ class OrderBot {
     st.sugs = sugs.map(s => s.key);
     const offer = sugs.map(s => `${s.texto} (${s.prefijo || ''}${fmt(this._price(s.key, s.tamano))})`);
     const list = offer.length > 1 ? `${offer.slice(0, -1).join(', ')} o ${offer[offer.length - 1]}` : (offer[0] || '');
-    return `¡Ok, por supuesto! ✅ ¿Desea agregar algo más?${list ? ` Tenemos ${list} 😋` : ''}${this._papasOffer(st)}`;
+    // Repite en corto lo que lleva, para que el cliente vea que se le entendió bien
+    const llevo = this._priced(st).map(l => `${l.quantity} ${l.name}`).join(', ');
+    return `Anotado ✅ ${llevo} — *${fmt(this._subtotal(st))}*\n¿Algo más?${list ? ` Tenemos ${list} 😋` : ''}${this._papasOffer(st)}`;
   }
 
   async _onMore(chat, st, text, t) {
@@ -943,7 +946,7 @@ class OrderBot {
     if (NO_RE.test(t)) {
       st.state = 'ask_address';
       const known = st.address ? `\nO escriba *misma* si es en ${st.address}` : '';
-      await this._say(chat, `Perfecto 👍 ¿Me comparte su ubicación? 📍\n(En WhatsApp: 📎 → Ubicación, o escriba su dirección con una referencia)${known}`);
+      await this._say(chat, `Perfecto 👍 ¿Me comparte su ubicación 📍 o su dirección con una referencia?${known}`);
       return;
     }
     if (YES_RE.test(t)) {
@@ -951,7 +954,7 @@ class OrderBot {
       return;
     }
     if (await this._tryAI(chat, st, text)) return;
-    return this._notUnderstood(chat, st, 'No te entendí 😅 Escribe lo que quieras agregar o *no* para terminar.');
+    return this._notUnderstood(chat, st, 'Perdón, no le entendí 😅 Dígame qué más le agrego, o *no* si es todo.');
   }
 
   async _onAddress(chat, st, text, loc) {

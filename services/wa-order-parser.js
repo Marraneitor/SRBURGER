@@ -1,7 +1,8 @@
 /**
  * services/wa-order-parser.js
  * Convierte el texto libre del cliente ("2 premium y unas papas gajo") en
- * renglones del pedido usando config/wa-bot-menu.json. Sin IA: reglas simples.
+ * renglones del pedido usando config/wa-bot-menu.json. Sin IA: reglas simples,
+ * con tolerancia a faltas de ortografía ("amburgesa primiun" → "hamburguesa premium").
  */
 
 const path = require('path');
@@ -52,6 +53,98 @@ function loadMenu() {
     }));
   }
   return raw;
+}
+
+// ── Faltas de ortografía ────────────────────────────────────────────────
+// Palabras que el bot también entiende fuera del menú (pago, preguntas frecuentes)
+const EXTRA_VOCAB = ['hamburguesa', 'efectivo', 'tarjeta', 'transferencia', 'ubicacion', 'horario', 'asesor', 'domicilio', 'mediana', 'grande'];
+// Palabras comunes que se parecen a algo del menú y NO deben corregirse
+const COMMON_WORDS = new Set(['mando', 'manda', 'mande', 'mandar', 'mandas', 'ordeno', 'ordena', 'orden', 'ordenar', 'tengo', 'vengo', 'huevo', 'huevos',
+  'fresca', 'fresco', 'fritos', 'frito', 'todos', 'todas', 'dudas', 'cambio', 'cosas', 'calle', 'casas', 'como', 'quiero', 'quiere',
+  'quedo', 'queda', 'quede', 'puedo', 'puede', 'pueden', 'tiene', 'tienen', 'trae', 'traen', 'viene', 'vienen', 'lleva', 'llevan', 'llevo',
+  'gracias', 'buenas', 'buenos', 'tardes', 'noches', 'favor', 'porfa', 'porfavor', 'amiga', 'amigas', 'perra', 'perros', 'extras',
+  'cuanto', 'cuantos', 'cuanta', 'cuesta', 'cuestan', 'costo', 'precio', 'precios', 'envio', 'envios', 'pedido', 'pedir', 'pedidos',
+  'tambien', 'nomas', 'nadamas', 'seria', 'serian', 'ahora', 'luego', 'antes', 'despues', 'listo', 'lista', 'misma', 'mismo',
+  'salsa', 'salsas', 'carne', 'carnes', 'pollo', 'media', 'medio', 'doble', 'dobles', 'triples', 'grandes', 'chica', 'chico',
+  'colonia', 'numero', 'entre', 'esquina', 'frente', 'junto', 'cerca', 'donde', 'cuando', 'porque', 'hasta', 'desde', 'sobre',
+  'combos', 'caros', 'claro', 'clara', 'bolas', 'bolsa', 'bolsas', 'queso', 'quesos', 'pagar', 'pagare', 'pagos', 'tarde', 'tardan', 'tarda']);
+
+/** Distancia de edición (con letras volteadas como un solo error), cortada en `max`. */
+function editDistance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev2 = null;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      if (prev2 && i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, prev2[j - 2] + 1);
+      cur[j] = v;
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > max) return max + 1;
+    prev2 = prev;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/** Palabras que el bot reconoce (alias de productos, tamaños y opciones). */
+function vocabulary(menu) {
+  if (menu._vocab) return menu._vocab;
+  const words = new Set();
+  const add = (txt) => normalize(txt).split(/[^a-z0-9]+/).forEach(w => { if (w) words.add(w); });
+  for (const p of menu.productos || []) {
+    (p.alias || []).forEach(add);
+    for (const t of p.tamanos || []) (t.alias || []).forEach(add);
+  }
+  for (const op of Object.values(menu.opciones || {})) {
+    for (const aliases of Object.values(op.valores || {})) (aliases || []).forEach(add);
+  }
+  EXTRA_VOCAB.forEach(add);
+  const known = words;
+  const skip = new Set(['para', 'como', 'pero', 'esta', 'este', 'todo', 'solo', 'cada']);
+  const targets = [...words].filter(w => w.length >= 4 && /^[a-z]+$/.test(w) && !skip.has(w));
+  Object.defineProperty(menu, '_vocab', { value: { known, targets }, enumerable: false });
+  return menu._vocab;
+}
+
+/**
+ * Corrige faltas de ortografía hacia palabras del menú: "amburgesa" → "hamburguesa",
+ * "primiun" → "premium", "arros" → "aros". Solo toca palabras de 5+ letras que no conoce,
+ * y solo si hay una palabra del menú claramente más cercana.
+ */
+function fixTypos(menu, normalizedText) {
+  if (!menu || !normalizedText) return normalizedText || '';
+  const { known, targets } = vocabulary(menu);
+  return normalizedText.replace(/[a-z]{5,}/g, (word) => {
+    if (known.has(word) || COMMON_WORDS.has(word)) return word;
+    const forms = [[word, '']];
+    if (word.endsWith('es') && word.length >= 7) forms.push([word.slice(0, -2), 'es']);
+    if (word.endsWith('s') && word.length >= 6) forms.push([word.slice(0, -1), 's']);
+    if (forms.some(([base]) => known.has(base) || COMMON_WORDS.has(base))) return word;
+    let best = null;
+    let bestDist = 99;
+    let tie = false;
+    for (const [base, suffix] of forms) {
+      for (const target of targets) {
+        // Dos errores solo entre palabras largas; con 7 letras, además, misma inicial
+        let max = 1;
+        if (base.length >= 8 && target.length >= 7) max = 2;
+        else if (base.length === 7 && target.length >= 7 && base[0] === target[0]) max = 2;
+        // Hacia palabras de 4 letras ("aros", "gajo", "coca") solo si sobra una letra
+        if (target.length === 4 && base.length !== 5) continue;
+        const d = editDistance(base, target, max);
+        if (d > max) continue;
+        const fixed = target + suffix;
+        if (d < bestDist) { best = fixed; bestDist = d; tie = false; }
+        else if (d === bestDist && fixed !== best && !fixed.startsWith(best) && !best.startsWith(fixed)) tie = true;
+      }
+    }
+    return best && !tie ? best : word;
+  });
 }
 
 function testAny(regexes, text) {
@@ -125,7 +218,7 @@ function resolveSize(product, zone) {
  * { key, qty, size, options:{papas:'Gajo'}, missing:['size'|'papas'|...] }
  */
 function parseOrderText(menu, rawText, context = {}) {
-  const text = normalize(rawText);
+  const text = context.fuzzy === false ? normalize(rawText) : fixTypos(menu, normalize(rawText));
   if (!text) return [];
   const matches = findMatches(menu, text);
   const lines = [];
@@ -193,7 +286,6 @@ function parseOrderText(menu, rawText, context = {}) {
     delete line._tipo; delete line._opts; delete line._zoneStart; delete line._zoneEnd;
   }
 
-  void context;
   return lines;
 }
 
@@ -271,4 +363,4 @@ function isAvailable(product) {
   return !!product && product.activo !== false && !product._ocultoWeb;
 }
 
-module.exports = { applyLiveMenu, isAvailable, loadMenu, normalize, parseOrderText, priceLine, resolveOption, resolveSize, aliasRegex, testAny };
+module.exports = { applyLiveMenu, fixTypos, isAvailable, loadMenu, normalize, parseOrderText, priceLine, resolveOption, resolveSize, aliasRegex, testAny };
