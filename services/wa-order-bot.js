@@ -6,8 +6,9 @@
  *   nombre → menú (imágenes) → pedido → "¿algo más? aros o coca" → ubicación
  *   → pedido a Control de envíos. Ahí se pone el costo de envío y "Enviar": eso guarda
  *   `waShippingFee` en el pedido y el bot (revisa cada 15 s) le manda al cliente el
- *   desglose con envío y le pregunta el método de pago (efectivo → con cuánto y cambio;
- *   tarjeta; transferencia → datos y comprobante). Cierra con "en 45 min aprox".
+ *   total con envío y le pregunta "¿confirmamos su pedido?". Al confirmar pregunta el pago
+ *   (efectivo → con cuánto y cambio; transferencia → datos y comprobante). Cierra con el
+ *   ticket, "en 45 min aprox" y el recordatorio de los puntos de la página web.
  *
  * El estado de cada conversación vive en chat.pedidoBot (se guarda en data/wa-chats.json).
  * Si alguien del negocio escribe a mano en un chat, el bot se calla 2 horas en ese chat.
@@ -36,6 +37,7 @@ const LIVE_MENU_TTL_MS = 10 * MIN;    // precios de la web se refrescan cada 10 
 
 const NO_RE = /^(no+|nop|nel|nada|nada mas|es todo|eso es todo|seria todo|asi esta bien|asi|listo|ya|ya es todo|solo eso|no gracias|no,? gracias|ninguno|ninguna|terminar|ya no)\b/;
 const YES_RE = /^(si+|sip|claro|va|ok|okey|dale|sale)\b/;
+const CONFIRM_RE = /^(si+|sip|simon|claro|va|ok|okey|oki|dale|sale|confirm\w*|adelante|correcto|de acuerdo|esta bien|bien|perfecto|por favor|porfa|listo)\b/;
 const RESET_RE = /\b(borra|borrar|empezar de nuevo|empezar otra vez|reiniciar|cancela|cancelar)\b/;
 const HUMAN_RE = /\b(asesor|humano|una persona|encargad[oa]|hablar con alguien)\b/;
 const RESET_TEST_RE = /^\s*-\s*reset\s*$/i;  // "-reset": olvidar la conversación (pruebas)
@@ -436,7 +438,7 @@ class OrderBot {
 
     // Fuera de horario: avisa el horario y manda el menú, pero NO levanta pedidos.
     // Los pedidos que ya estaban en curso siguen su flujo.
-    const enCurso = ['awaiting_shipping', 'ask_payment', 'ask_cash', 'done'].includes(st.state);
+    const enCurso = ['awaiting_shipping', 'confirm_order', 'ask_payment', 'ask_cash', 'done'].includes(st.state);
     if (!enCurso && this._config.respetarHorario !== false && !isOpenNow()) {
       const abre = nextOpeningText();
       try {
@@ -460,12 +462,12 @@ class OrderBot {
     // Caducar conversaciones viejas
     const age = now - (st.updatedAt || 0);
     if (['ask_name', 'ordering', 'ask_option', 'more', 'ask_address'].includes(st.state) && age > CART_EXPIRE_MS) this._reset(st);
-    if (['awaiting_shipping', 'ask_payment', 'ask_cash'].includes(st.state) && age > WAITING_EXPIRE_MS) this._reset(st);
+    if (['awaiting_shipping', 'confirm_order', 'ask_payment', 'ask_cash'].includes(st.state) && age > WAITING_EXPIRE_MS) this._reset(st);
     if (st.state === 'done' && age > DONE_QUIET_MS) this._reset(st);
 
     const loc = m?.message?.locationMessage || m?.message?.liveLocationMessage || null;
     // Con faltas de ortografía corregidas hacia el menú ("efetivo", "amburgesa"); el nombre y la dirección se dejan tal cual
-    const t = ['ask_name', 'ask_address'].includes(st.state) ? parser.normalize(text) : parser.fixTypos(this.menu, parser.normalize(text));
+    const t = ['ask_name', 'ask_address', 'ask_cash'].includes(st.state) ? parser.normalize(text) : parser.fixTypos(this.menu, parser.normalize(text));
     if (!t && !loc) return true; // stickers, audios… los ve Joel
 
     try {
@@ -504,6 +506,7 @@ class OrderBot {
         case 'ask_option': await this._onOption(chat, st, text, t); break;
         case 'more': await this._onMore(chat, st, text, t); break;
         case 'ask_address': await this._onAddress(chat, st, text, loc); break;
+        case 'confirm_order': await this._onConfirm(chat, st, text, t); break;
         case 'ask_payment': await this._onPayment(chat, st, text, t); break;
         case 'ask_cash': await this._onCash(chat, st, text, t); break;
         case 'awaiting_shipping':
@@ -1062,10 +1065,49 @@ class OrderBot {
     catch (e) { console.warn('[WA bot] Guardar pago:', e.message); }
   }
 
+  /** Ticket del pedido en texto: nombre, productos, dirección, envío, total y forma de pago. */
+  _ticketText(st) {
+    const tk = st.ticket || {};
+    const rows = [`🧾 *Ticket · ${this.menu.negocio}*`];
+    if (tk.orderNumber) rows.push(`Pedido: ${tk.orderNumber}`);
+    if (st.name) rows.push(`Cliente: ${st.name}`);
+    if (st.address) rows.push(`Entrega: ${st.address}`);
+    rows.push('', ...(tk.rows || []));
+    rows.push(`Envío: ${tk.fee > 0 ? fmt(tk.fee) : 'gratis'}`, `*Total: ${fmt(st.total)}*`);
+    if (st.paymentText) rows.push(`Pago: ${st.paymentText}`);
+    return rows.join('\n');
+  }
+
   async _finish(chat, st, prefix = '') {
     const eta = this.menu.tiempoEntrega || '45 min';
-    await this._say(chat, `${prefix}En ${eta} aproximadamente estamos con usted 🛵\n¡Gracias por considerarnos! 🍔`);
+    await this._say(chat, this._ticketText(st));
+    await this._say(chat, `${prefix}En ${eta} aproximadamente estamos con usted 🛵 ¡Gracias por su pedido! 🍔`);
+    const web = this.menu.web || 'https://srsburger.com';
+    await this._say(chat, `⭐ La próxima vez, si pide por nuestra página gana puntos que se canjean por descuentos: ${web}`);
     st.state = 'done';
+  }
+
+  /** Tras mandar el total con envío: "¿confirmamos su pedido?" */
+  async _onConfirm(chat, st, text, t) {
+    // Si ya dice cómo paga, eso también es confirmar
+    if (CASH_RE.test(t) || CARD_RE.test(t) || TRANSFER_RE.test(t)) {
+      await this._savePayment(st, { waConfirmedAt: new Date() });
+      st.state = 'ask_payment';
+      return this._onPayment(chat, st, text, t);
+    }
+    if (CONFIRM_RE.test(t)) {
+      await this._savePayment(st, { waConfirmedAt: new Date() });
+      st.state = 'ask_payment';
+      await this._say(chat, '¡Confirmado! ✅ ¿Paga en *efectivo* o por *transferencia*?');
+      return;
+    }
+    if (NO_RE.test(t) || RESET_RE.test(t) || /\b(cambi|quita|agrega|falt|mejor)\w*/.test(t)) {
+      st.humanUntil = Date.now() + 3 * HOUR;
+      this.wa.emit('order-bot-error', { jid: chat.jid });
+      await this._say(chat, 'Sin problema 🙌 En un momento le atiende una persona para ajustarlo.');
+      return;
+    }
+    await this._say(chat, `Su total es *${fmt(st.total)}* con envío. ¿Confirmamos su pedido? 😊`);
   }
 
   async _onPayment(chat, st, text, t) {
@@ -1076,21 +1118,24 @@ class OrderBot {
     }
     if (CARD_RE.test(t)) {
       await this._savePayment(st, { paymentMethod: 'Tarjeta', notes: 'Pedido por WhatsApp (bot) · Pago: Tarjeta' });
+      st.paymentText = 'Tarjeta al recibir';
       return this._finish(chat, st, 'Perfecto, pago con tarjeta al recibir 💳\n');
     }
     if (TRANSFER_RE.test(t)) {
       const datos = this._transferText();
       await this._savePayment(st, { paymentMethod: 'Transferencia', notes: 'Pedido por WhatsApp (bot) · Pago: Transferencia (esperando comprobante)' });
+      st.paymentText = 'Transferencia';
       if (datos) {
         await this._say(chat, `Perfecto 👍 Estos son los datos para transferencia:\n${datos}\n\nMonto: *${fmt(st.total)}*\nPor favor mándenos su comprobante a este mismo número 🙏`);
         return this._finish(chat, st);
       }
       await this._say(chat, `Perfecto 👍 En un momento le pasamos los datos para transferencia. Monto: *${fmt(st.total)}*\nPor favor mándenos su comprobante a este mismo número 🙏`);
-      st.state = 'done';
+      this.wa.emit('order-bot-error', { jid: chat.jid });
+      await this._finish(chat, st);
       st.humanUntil = Date.now() + 3 * HOUR; // los datos se mandan a mano
       return;
     }
-    await this._say(chat, '¿Paga en *efectivo*, *tarjeta* o *transferencia*? 😊');
+    await this._say(chat, '¿Paga en *efectivo* o por *transferencia*? 😊');
   }
 
   async _onCash(chat, st, text, t) {
@@ -1116,6 +1161,7 @@ class OrderBot {
       changeAmount: change.toFixed(2),
       notes: `Pedido por WhatsApp (bot) · Pago: $${amount} | Cambio: $${change.toFixed(2)}`,
     });
+    st.paymentText = change > 0 ? `Efectivo (paga con ${fmt(amount)}, cambio ${fmt(change)})` : 'Efectivo (pago exacto)';
     const prefix = change > 0 ? `Perfecto 👍 Le llevamos *${fmt(change)}* de cambio.\n` : 'Perfecto 👍 Pago exacto.\n';
     return this._finish(chat, st, prefix);
   }
@@ -1157,11 +1203,12 @@ class OrderBot {
         const rows = (Array.isArray(order.items) ? order.items : [])
           .map(it => `• ${Number(it.quantity || 1)} ${it.name} — ${fmt(it.price)}`);
         rows.push(`• Envío — ${fee > 0 ? fmt(fee) : 'gratis 🎉'}`);
-        const msg = `Su pedido 🧾\n${rows.join('\n')}\n*Total: ${fmt(total)}*\n\n¿Cómo desea pagar? *Efectivo*, *tarjeta* o *transferencia* 💳`;
+        st.ticket = { rows: rows.slice(0, -1), fee, orderNumber: order.orderNumber || '' };
+        const msg = `Su pedido 🧾\n${rows.join('\n')}\n\nEl total de su pedido es *${fmt(total)}* (${fee > 0 ? `${fmt(fee)} de envío` : 'envío gratis'}).\n¿Confirmamos su pedido? 😊`;
         try {
           await this._say(chat, msg);
           await store.mergeDoc(`orders/${st.orderId}`, { waShippingSentAt: new Date(), waShippingPending: false });
-          st.state = 'ask_payment';
+          st.state = 'confirm_order';
           st.total = total;
           st.humanUntil = 0;
           this._touch(st);

@@ -31,7 +31,7 @@ const { spawn } = require('child_process');
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const CLAUDE_MODEL = 'haiku';
 const GEMINI_TIMEOUT_MS = 9000;
-const CLAUDE_TIMEOUT_MS = 25000;      // arrancar Claude Code tarda unos segundos
+const CLAUDE_TIMEOUT_MS = 20000;      // arrancar Claude Code tarda unos segundos
 const CLAUDE_MAX_PARALLEL = 2;
 const CLAUDE_MAX_QUEUE = 6;
 const MAX_PER_CHAT_PER_HOUR = 25;
@@ -217,7 +217,6 @@ async function askClaude(systemPrompt, userText) {
     '--tools', '',
     '--strict-mcp-config',
     '--no-session-persistence',
-    '--max-turns', '1',
   ];
   // Sin claves de API heredadas: debe usar la sesión de la cuenta, no otra credencial
   const childEnv = { ...process.env };
