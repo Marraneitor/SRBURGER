@@ -56,7 +56,12 @@
         "bbq burger",
         "bbq beacon crunch",
         "beacon",
-        "bacon"
+        "bacon",
+        "bbq beicon",
+        "beicon"
+      ],
+      "aliasDebil": [
+        "bbq"
       ]
     },
     {
@@ -152,8 +157,14 @@
         "hotdog jumbo",
         "jocho",
         "dogo",
-        "perro caliente"
-      ]
+        "perro caliente",
+        "hot-dog",
+        "hot doc",
+        "hotdoc",
+        "jot dog",
+        "jotdog"
+      ],
+      "corto": "hot dog"
     },
     {
       "key": "boneles",
@@ -213,7 +224,8 @@
       "opciones": [
         "salsa",
         "papas"
-      ]
+      ],
+      "corto": "boneles"
     },
     {
       "key": "papas",
@@ -269,7 +281,9 @@
         "Francesas M": 28,
         "Francesas XL": 39
       },
-      "preguntarTamano": true
+      "preguntarTamano": true,
+      "corto": "papas",
+      "articulo": "las"
     },
     {
       "key": "salchipapas",
@@ -307,7 +321,9 @@
           ],
           "productId": 40
         }
-      ]
+      ],
+      "corto": "salchipapas",
+      "articulo": "las"
     },
     {
       "key": "aros",
@@ -319,7 +335,9 @@
         "aros de cebolla",
         "aritos",
         "aros cebolla",
-        "onion rings"
+        "onion rings",
+        "aro de cebolla",
+        "aro"
       ],
       "tamanos": [
         {
@@ -346,7 +364,9 @@
           ],
           "productId": 41
         }
-      ]
+      ],
+      "corto": "aros",
+      "articulo": "los"
     },
     {
       "key": "dedos_queso",
@@ -359,7 +379,9 @@
         "dedos",
         "deditos de queso",
         "dedos queso"
-      ]
+      ],
+      "corto": "dedos de queso",
+      "articulo": "los"
     },
     {
       "key": "papas_burger",
@@ -464,7 +486,8 @@
           "productId": 23
         }
       ],
-      "preguntarTamano": true
+      "preguntarTamano": true,
+      "corto": "Coca"
     },
     {
       "key": "cheese_fresa",
@@ -539,6 +562,20 @@
       ],
       "opciones": [
         "papas"
+      ],
+      "componentes": [
+        {
+          "key": "premium",
+          "qty": 3
+        },
+        {
+          "key": "aros",
+          "size": "M"
+        },
+        {
+          "key": "papas",
+          "size": "M"
+        }
       ]
     },
     {
@@ -554,6 +591,24 @@
       ],
       "opciones": [
         "papas"
+      ],
+      "componentes": [
+        {
+          "key": "premium",
+          "qty": 5
+        },
+        {
+          "key": "papas",
+          "size": "XL"
+        },
+        {
+          "key": "aros",
+          "size": "XL"
+        },
+        {
+          "key": "coca",
+          "size": "3 L"
+        }
       ]
     },
     {
@@ -571,6 +626,20 @@
       ],
       "opciones": [
         "papas"
+      ],
+      "componentes": [
+        {
+          "key": "premium",
+          "qty": 1
+        },
+        {
+          "key": "hotdog",
+          "qty": 1
+        },
+        {
+          "key": "papas",
+          "size": "M"
+        }
       ]
     },
     {
@@ -590,6 +659,16 @@
       ],
       "opciones": [
         "papas"
+      ],
+      "componentes": [
+        {
+          "key": "hotdog",
+          "qty": 3
+        },
+        {
+          "key": "papas",
+          "size": "M"
+        }
       ]
     },
     {
@@ -607,6 +686,20 @@
       "opciones": [
         "salsa",
         "papas"
+      ],
+      "componentes": [
+        {
+          "key": "premium",
+          "qty": 1
+        },
+        {
+          "key": "boneles",
+          "size": "250 g"
+        },
+        {
+          "key": "papas",
+          "size": "M"
+        }
       ]
     }
   ],

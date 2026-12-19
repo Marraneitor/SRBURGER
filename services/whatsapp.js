@@ -983,6 +983,7 @@ class WhatsAppService extends EventEmitter {
     const c = this._chats[jid];
     if (!c) return false;
     c.botPaused = !!paused;
+    c.botPausedManual = !!paused; // pausa puesta a mano desde el panel: el bot no la quita solo
     this._scheduleChatsSave();
     this.emit('chat-update', { jid });
     return true;

@@ -6,6 +6,8 @@
  *   - pedido:    lo que el cliente quiere, reescrito con los nombres exactos del menú
  *                (ej. "2 Hamburguesa Premium con papas gajo, 1 Coca-Cola 600 ml"). El bot lo
  *                pasa por su parser de siempre, así los precios salen del menú, no de la IA.
+ *   - quitar:    productos ya anotados que el cliente ya no quiere o cambia por otro.
+ *   - opcion:    la respuesta a la pregunta pendiente (ej. "Gajo"), si el mensaje la contesta.
  *   - respuesta: texto corto para el cliente cuando hace falta preguntar o aclarar algo.
  *
  * Proveedores (.env):
@@ -80,10 +82,14 @@ function buildSystemPrompt({ negocio, menuText, rulesText, scheduleText }) {
     '- Los clientes escriben rápido desde el celular: con faltas de ortografía, sin acentos, con abreviaturas, apodos y modismos ("amburgesa", "primiun", "jocho", "una coquita", "de a 2", "con todo"). Deduce qué producto del menú quieren. Solo pregunta cuando de verdad haya dos o más opciones posibles.',
     '- Si pide "una hamburguesa" (o hot dog, combo, boneless, refresco, postre) sin decir cuál, no adivines: pregunta de cuál y lista las opciones de esa categoría con su precio, una por renglón.',
     '- "Con papas" junto a una hamburguesa u hot dog es el complemento. Papas solas son la orden M o XL. Si no menciona papas, no las agregues: el sistema las ofrece después.',
+    '- El cliente puede cambiar de idea en cualquier momento ("mejor el otro", "ese no", "me equivoqué", "quita…"). Si cambia un producto por otro, el que deja va en "quitar" y el nuevo en "pedido".',
+    '- Dentro de un combo se puede cambiar una guarnición por otra (papas, aros, salchipapas, dedos de queso) o pedirla en otro tamaño; el sistema cobra la diferencia. Eso NO va en "quitar": escríbelo en "pedido" con el nombre del combo, "en vez de", lo que deja y luego lo nuevo con su tamaño. Ejemplo: "Combo Amigos en vez de aros papas M". Se escribe igual si el combo ya está en YA ANOTADO (ahí sin cantidad). Para deshacer un cambio, al revés: "Combo Amigos en vez de papas XL papas M".',
     '',
-    'QUÉ DEVOLVER (siempre un JSON con "pedido" y "respuesta", sin nada más):',
-    '- "pedido": lo que el cliente ya pidió con claridad, con cantidad y el NOMBRE EXACTO del menú, separado por comas, con tamaño y opciones si los dijo. Ejemplo: "2 Hamburguesa Premium con papas gajo, 1 Coca-Cola 600 ml". Si no hay nada claro que anotar, "".',
-    '- "respuesta": lo que se le contesta al cliente. Si llenaste "pedido" y no hay nada que aclarar, "".',
+    'QUÉ DEVOLVER (siempre un JSON con "pedido", "quitar", "opcion" y "respuesta", sin nada más):',
+    '- "pedido": lo que el cliente pide AGREGAR con claridad, con cantidad y el NOMBRE EXACTO del menú, separado por comas, con tamaño y opciones si los dijo. Las indicaciones van junto a su producto. Ejemplo: "2 Hamburguesa Premium sin cebolla con papas gajo, 1 Coca-Cola 600 ml". No repitas lo que ya está en YA ANOTADO. Si no hay nada que agregar, "".',
+    '- "quitar": productos de YA ANOTADO que el cliente ya no quiere o cambia por otro, escritos igual que en YA ANOTADO y separados por comas. "todo" si cancela el pedido completo. Si no quita nada, "".',
+    '- "opcion": solo cuando PASO ACTUAL trae una PREGUNTA PENDIENTE y el mensaje la contesta: la opción elegida, escrita igual que en la pregunta (ej. "Gajo", "XL", "BBQ dulce"). Si no la contesta, "".',
+    '- "respuesta": lo que se le contesta al cliente. Si llenaste "pedido", "quitar" u "opcion" y no hay nada que aclarar, "". No repitas la PREGUNTA PENDIENTE: el sistema la vuelve a hacer.',
     '',
     'CÓMO ESCRIBIR LA "respuesta":',
     '- Muy corta: una o dos frases, como un mensaje de WhatsApp. Solo se alarga cuando hay que listar opciones.',
@@ -108,7 +114,7 @@ function buildUserText(p, text) {
   ].filter(Boolean).join('\n\n');
 }
 
-/** Saca {pedido, respuesta} de un texto que debería ser JSON (tolera ```json y texto alrededor). */
+/** Saca {pedido, quitar, opcion, respuesta} de un texto que debería ser JSON (tolera ```json y texto alrededor). */
 function parseReply(raw) {
   let s = String(raw || '').trim();
   if (!s) return null;
@@ -123,6 +129,8 @@ function parseReply(raw) {
   if (!out || typeof out !== 'object') return null;
   return {
     pedido: clean(out.pedido, 300),
+    quitar: clean(out.quitar, 200),
+    opcion: clean(out.opcion, 60),
     respuesta: clean(out.respuesta, MAX_REPLY_CHARS),
   };
 }
@@ -147,8 +155,8 @@ async function askGemini(systemPrompt, userText) {
           responseMimeType: 'application/json',
           responseSchema: {
             type: 'OBJECT',
-            properties: { pedido: { type: 'STRING' }, respuesta: { type: 'STRING' } },
-            required: ['pedido', 'respuesta'],
+            properties: { pedido: { type: 'STRING' }, quitar: { type: 'STRING' }, opcion: { type: 'STRING' }, respuesta: { type: 'STRING' } },
+            required: ['pedido', 'quitar', 'opcion', 'respuesta'],
           },
         },
       }),
@@ -275,7 +283,7 @@ async function askClaude(systemPrompt, userText) {
  * @param {string} p.cartText     lo que ya lleva anotado
  * @param {string} p.stateText    en qué paso va la conversación
  * @param {{fromMe:boolean,text:string}[]} p.history  últimos mensajes
- * @returns {Promise<{pedido:string,respuesta:string}|null>}  null = sin IA / falló
+ * @returns {Promise<{pedido:string,quitar:string,opcion:string,respuesta:string}|null>}  null = sin IA / falló
  */
 async function interpret(p) {
   const who = provider();
