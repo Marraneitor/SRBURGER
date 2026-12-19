@@ -4,7 +4,7 @@
  * 1) Pedidos del bot de WhatsApp (source === 'whatsapp-bot'):
  *    panel con "Ver en Maps" y el costo de envío. Al pulsar "Enviar" se guarda
  *    `waShippingFee` en el pedido; el bot (servidor local) le escribe al cliente
- *    el envío, el total y el tiempo de entrega.
+ *    el total con envío y le pregunta si confirma; después, cómo paga.
  * 2) "Enviar ticket": dibuja un ticket con logo y lo manda por WhatsApp al cliente
  *    (servidor local). Si el servidor no está, lo comparte/descarga como imagen.
  *
@@ -49,12 +49,25 @@
 
     let shippingHtml;
     if (sentAt) {
+      // En qué va el cliente: confirmar el pedido → decir cómo paga
+      let statusHtml;
+      if (order.paymentMethod && order.paymentMethod !== 'Por confirmar') {
+        statusHtml = `<div class="mt-1 text-sm text-slate-200"><i class="fa-solid fa-wallet mr-1 text-green-300"></i>Pago: <b>${esc(order.paymentMethod)}</b>${order.cashAmount ? ` · paga con ${money(order.cashAmount)} · cambio ${money(order.changeAmount)}` : ''}</div>`;
+      } else if (order.waConfirmedAt) {
+        statusHtml = '<div class="mt-1 text-xs text-slate-300"><i class="fa-solid fa-circle-check mr-1 text-emerald-300"></i>El cliente confirmó su pedido. Esperando que diga cómo paga…</div>';
+      } else {
+        statusHtml = '<div class="mt-1 text-xs text-slate-400">Esperando que el cliente confirme su pedido…</div>';
+      }
+      // El bot pidió ayuda de una persona en este pedido (ej. el cliente quiere cambiar algo)
+      const helpHtml = order.waNeedsHuman
+        ? `<div class="mt-2 text-xs font-semibold text-amber-300"><i class="fa-solid fa-triangle-exclamation mr-1"></i>${esc(order.waNeedsHuman)}</div>`
+        : '';
       shippingHtml = `
         <div class="flex items-center gap-2 text-sm font-semibold text-emerald-300">
           <i class="fa-solid fa-circle-check text-base"></i>
           Envío ${money(order.waShippingFee)} enviado al cliente · Total ${money(orderTotals(order).total)}
         </div>
-        ${order.paymentMethod && order.paymentMethod !== 'Por confirmar' ? `<div class="mt-1 text-sm text-slate-200"><i class="fa-solid fa-wallet mr-1 text-green-300"></i>Pago: <b>${esc(order.paymentMethod)}</b>${order.cashAmount ? ` · paga con ${money(order.cashAmount)} · cambio ${money(order.changeAmount)}` : ''}</div>` : '<div class="mt-1 text-xs text-slate-400">Esperando que el cliente elija cómo paga…</div>'}`;
+        ${statusHtml}${helpHtml}`;
     } else {
       shippingHtml = `
         <label for="wa-fee-${order.id}" class="block text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1">Costo de envío</label>
@@ -70,7 +83,7 @@
             <i class="fa-solid fa-paper-plane mr-1"></i> Enviar
           </button>
         </div>
-        ${requested ? `<div class="mt-2 text-xs text-amber-300"><i class="fa-solid fa-clock mr-1"></i>Guardado (${money(feeVal)}). El bot se lo manda al cliente en unos segundos; necesita el servidor de WhatsApp encendido.</div>` : '<div class="mt-2 text-xs text-slate-400">El cliente recibe el desglose con envío y el total, y el bot le pregunta cómo paga.</div>'}`;
+        ${requested ? `<div class="mt-2 text-xs text-amber-300"><i class="fa-solid fa-clock mr-1"></i>Guardado (${money(feeVal)}). El bot se lo manda al cliente en unos segundos; necesita el servidor de WhatsApp encendido.</div>` : '<div class="mt-2 text-xs text-slate-400">El cliente recibe el total con envío y el bot le pregunta si confirma su pedido.</div>'}`;
     }
 
     return `
