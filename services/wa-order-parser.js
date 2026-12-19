@@ -18,6 +18,10 @@ const NUMBER_WORDS = {
 const UNIT_AFTER = /^\s*(g|gr|grs|gramos?|kg|kilos?|l|lt|lts|litros?|ml|pz|pzas?|piezas?)\b/;
 // Combo o boneless pedido sin sus papas (vienen incluidas; el precio no cambia)
 const SIN_PAPAS = 'Sin papas';
+// "en vez de", "cambia…", "quita…": se habla de cambiar una cosa por otra
+const SWAP_HINT_RE = /\b(?:en\s+(?:vez|lugar)\s+del?|cambi\w+|quit\w+|sustitu\w+|ree?mplaz\w+|intercambi\w+)\b/;
+// "papas gajo M en vez de…": lo que sigue al producto dice que reemplaza a otro
+const SWAP_AFTER_RE = /^(?:\s+[a-z0-9.]+){0,2}\s+en\s+(?:vez|lugar)\s+del?\b/;
 
 function normalize(text) {
   return String(text || '')
@@ -25,6 +29,8 @@ function normalize(text) {
     .normalize('NFD').replace(/[̀-ͯ]/g, '')
     .replace(/[¡!¿?*_~"“”]/g, ' ')
     .replace(/\s+/g, ' ')
+    // "en ves de", "envez de", "en bes d": siempre es "en vez de"
+    .replace(/\ben ?(?:ves|bes|bez|vez) d(e|el)?\b/g, (m, x) => `en vez d${x || 'e'}`)
     .trim();
 }
 
@@ -253,13 +259,41 @@ function parseOrderText(menu, rawText, context = {}) {
     const explicitQty = quantityBefore(before);
     const prev = lines[lines.length - 1];
 
-    // "boneles con papas gajo": las papas son la opción del renglón anterior, no un producto nuevo
-    if (prev && explicitQty == null && m.product.key === 'papas' && prev._opts.includes('papas') && !prev.options.papas) {
-      prev._zoneEnd = matches[i + 1] ? matches[i + 1].start : text.length;
-      // "combo amigos sin papas": las papas vienen incluidas y el cliente no las quiere
-      if (/(^|\s)sin(\s+(las|la|sus|los))?\s*$/.test(before)) prev._fixed = { papas: SIN_PAPAS };
-      prevEnd = m.end;
-      continue;
+    // "boneles con papas gajo": las papas son la opción del renglón anterior, no un producto nuevo.
+    // No aplica cuando se habla de un cambio ("en vez de papas…", "papas en vez de aros") ni entre papas y papas.
+    const afterText = text.slice(m.end, matches[i + 1] ? matches[i + 1].start : text.length);
+    const isSwap = SWAP_HINT_RE.test(before) || SWAP_AFTER_RE.test(afterText);
+    // "combo amigos con papas": también son las del combo (no el complemento de $25)
+    const isPapasWord = m.product.key === 'papas' || (m.product.key === 'papas_burger' && text.slice(m.start, m.end) === 'con papas');
+    const word = text.slice(m.start, m.end);
+    // Entre papas y papas solo se junta el tipo dicho después ("papas xl gajo"); "papas m, papas xl" son dos
+    // (y sin palabras de cambio en medio: "papas a francesas", "papas que sean francesas" sí son un cambio)
+    const joins = prev && (prev.key !== 'papas'
+      || (!/\bpap/.test(word) && !/\b(?:a|al|por|que|sean?|fueran?|mejor|sino|pero|no|ya|cambi\w*|en\s+(?:vez|lugar))\b/.test(before)));
+    if (prev && explicitQty == null && isPapasWord && prev._opts.includes('papas') && !prev.options.papas
+      && joins && !isSwap) {
+      const zoneEnd = matches[i + 1] ? matches[i + 1].start : text.length;
+      const sinPapas = /(^|\s)sin(\s+(las|la|sus|los))?\s*$/.test(before);
+      // Papas con tamaño junto a un combo: "con papas XL" / "las papas XL" son las del combo, más grandes;
+      // "y papas XL", "papas XL aparte" es una orden aparte
+      let own = true;
+      let said = null;
+      if (prev.key !== 'papas' && !sinPapas) {
+        const loose = menu.productos.find(p => p.key === 'papas');
+        said = loose ? resolveSize(loose, text.slice(m.start, zoneEnd).split(/,|;|\+|\sy\s/)[0]) : null;
+        const belongs = m.product.key === 'papas_burger' || /(^|\s)(con|las|sus|mis)\s*$/.test(before);
+        const apart = /\b(aparte|extras?|adicional(es)?|sueltas?|orden(es)?(\s+de)?)\s*$/.test(before)
+          || /^\s*([a-z0-9.]+\s+){0,2}(aparte|extras?|adicional(es)?|sueltas?)\b/.test(afterText.split(/,|;|\+|\sy\s/)[0]);
+        if (apart || (said && !belongs)) own = false;
+      }
+      if (own) {
+        prev._zoneEnd = zoneEnd;
+        // "combo amigos sin papas": las papas vienen incluidas y el cliente no las quiere
+        if (sinPapas) prev._fixed = { papas: SIN_PAPAS };
+        else if (said) prev.papasSize = said; // "combo amigos con papas XL": el tamaño que pide para las papas del combo
+        prevEnd = m.end;
+        continue;
+      }
     }
 
     let product = m.product;
@@ -324,6 +358,55 @@ function parseOrderText(menu, rawText, context = {}) {
   return lines;
 }
 
+/** Precio de lista de un producto del menú (con su tamaño, si tiene). */
+function listPrice(menu, key, size) {
+  const p = menu.productos.find(x => x.key === key);
+  if (!p) return 0;
+  if (p.tamanos && p.tamanos.length) {
+    const t = p.tamanos.find(x => x.nombre === size) || p.tamanos[0];
+    return Number(t.precio || 0);
+  }
+  return Number(p.precio || 0);
+}
+
+/** Nombre corto de una parte de combo: "papas M", "aros", "salchipapas M", "dedos de queso", "Premium". */
+function partName(menu, part, withSize = true) {
+  const p = menu.productos.find(x => x.key === part.key);
+  if (!p) return String(part.key || '');
+  const base = p.corto || String(p.nombre || '').replace(/^Hamburguesa\s+/i, '');
+  return withSize && part.size ? `${base} ${part.size}` : base;
+}
+
+/**
+ * Partes de un combo con los cambios del cliente ya aplicados.
+ *   producto.componentes = [{ key, size?, qty? }]           lo que trae el combo
+ *   line.cambios = [{ slot, a: { key, size } | null }]      la parte `slot` se cambia por `a` (null: sin esa parte)
+ * Se cobra la diferencia de precio de lista. Si lo nuevo cuesta menos, no se descuenta.
+ */
+function comboParts(menu, line) {
+  const p = menu.productos.find(x => x.key === line.key);
+  const comps = (p && Array.isArray(p.componentes)) ? p.componentes : [];
+  return comps.map((c, slot) => {
+    const orig = { key: c.key, size: c.size || null, qty: Number(c.qty || 1) };
+    const cambio = (line.cambios || []).find(x => x.slot === slot) || null;
+    let now = orig;
+    let extra = 0;
+    if (cambio) {
+      now = cambio.a ? { key: cambio.a.key, size: cambio.a.size || null, qty: orig.qty } : null;
+      if (now) extra = Math.max(0, listPrice(menu, now.key, now.size) - listPrice(menu, orig.key, orig.size)) * orig.qty;
+    }
+    return { slot, orig, now, changed: !!cambio, extra };
+  });
+}
+
+/** Texto de un cambio: "papas M en vez de aros", "papas XL en vez de papas M", "sin aros". Con precio: "… +$15". */
+function changeText(menu, part, withPrice = false) {
+  if (!part.now) return `sin ${partName(menu, part.orig, false)}`;
+  const money = Number.isInteger(part.extra) ? String(part.extra) : part.extra.toFixed(2);
+  const sameProduct = part.now.key === part.orig.key;
+  return `${partName(menu, part.now)} en vez de ${partName(menu, part.orig, sameProduct)}${withPrice && part.extra ? ` +$${money}` : ''}`;
+}
+
 /** Precio, nombre y productId de un renglón ya completo. */
 function priceLine(menu, line) {
   const p = menu.productos.find(x => x.key === line.key);
@@ -348,11 +431,28 @@ function priceLine(menu, line) {
   const extras = Object.entries(line.options)
     .filter(([k]) => !((p.key === 'papas' || p.key === 'papas_burger') && k === 'papas'))
     .map(([k, v]) => `${(menu.opciones[k] && menu.opciones[k].etiqueta) || k}: ${v}`);
+  // Combo con cambios ("papas M en vez de aros"): se suma la diferencia y se describe cómo queda
+  let detalle = p.detalle || '';
+  let cambios = [];
+  let cambiosPrecio = [];
+  const parts = (line.cambios && line.cambios.length) ? comboParts(menu, line) : [];
+  const changed = parts.filter(x => x.changed);
+  if (changed.length) {
+    unit += changed.reduce((sum, x) => sum + x.extra, 0);
+    cambios = changed.map(x => changeText(menu, x));
+    cambiosPrecio = changed.map(x => changeText(menu, x, true));
+    detalle = parts.filter(x => x.now).map((x) => {
+      const tipo = (menu.productos.find(y => y.key === x.now.key) || {}).tipo;
+      return `${x.now.qty > 1 || tipo === 'burger' || tipo === 'hotdog' ? `${x.now.qty} ` : ''}${partName(menu, x.now)}`;
+    }).join(' + ');
+  }
   return {
     key: p.key,
     tipo: p.tipo,
     name,
-    detalle: p.detalle || '',
+    detalle,
+    cambios,               // cambios dentro del combo: "papas M en vez de aros"
+    cambiosPrecio,         // lo mismo con la diferencia que se cobra: "papas M en vez de aros +$15"
     nota: line.nota || '', // indicación del cliente para la cocina ("sin cebolla")
     extras,
     quantity: line.qty,
@@ -429,4 +529,7 @@ function isAvailable(product) {
   return !!product && product.activo !== false && !product._ocultoWeb;
 }
 
-module.exports = { applyLiveMenu, fixTypos, isAvailable, sizeAvailable, loadMenu, normalize, parseOrderText, priceLine, resolveOption, resolveSize, aliasRegex, testAny, SIN_PAPAS };
+module.exports = {
+  applyLiveMenu, fixTypos, isAvailable, sizeAvailable, loadMenu, normalize, parseOrderText, priceLine, resolveOption, resolveSize,
+  aliasRegex, testAny, listPrice, partName, comboParts, changeText, SIN_PAPAS,
+};

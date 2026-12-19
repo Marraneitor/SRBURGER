@@ -119,7 +119,32 @@ const GENERIC_TYPES = [
 const MAIN_TYPES = ['burger', 'hotdog', 'combo', 'boneles'];
 // Palabras de una dirección (para no confundir "y una coca" con la dirección)
 const ADDRESS_WORD_RE = /\b(?:calle|av|avenida|col|colonia|fracc\w*|privada|priv|cerrada|andador|callejon|manzana|mz|lote|lt|numero|num|entre|esquina|esq|frente|casa|depto|departamento|edificio|interior|int|cp|referencia|porton|barrio|ejido|carretera|km|blvd|boulevard|bulevar|infonavit|unidad|sector|zona|centro|local|tienda|iglesia|escuela|parque)\b|#/;
-const EDIT_HINT_RE = /\b(?:quita\w*|quite\w*|cambia\w*|cambie\w*|agrega\w*|anade\w*|falt[ao]\w*|mejor|cancela\w*|ya\s+no)\b/;
+const EDIT_HINT_RE = /\b(?:quita\w*|quite\w*|cambia\w*|cambie\w*|sustitu\w+|ree?mplaz\w+|intercambi\w+|agrega\w*|anade\w*|falt[ao]\w*|mejor|cancela\w*|ya\s+no)\b/;
+
+// ── Cambios dentro de un combo ("en vez de aros, papas M": se cobra la diferencia) ──
+// "del combo", "en mi combo": se habla de lo que trae el combo, no de un producto aparte
+const DEL_COMBO_RE = /\b(?:del|de\s+(?:mi|el|los|mis|su)|en\s+(?:el|mi|los|su)|al|a\s+mi)\s+(?:combos?|paquetes?)\b/;
+// Entre "papas M" y "en vez de aros" cabe, cuando mucho, el tamaño o el tipo ("papas gajo M en vez de…")
+const SWAP_NEAR_RE = /^(?:\s+(?!(?:y|e|o|ni|pero|con|mas)\b)[a-z0-9.]+){0,2}\s*$/;
+// "los aros QUE SEAN papas", "las papas POR salchipapas"
+const SWAP_GAP_RE = new RegExp('^\\s*(?:(?:que\\s+)?(?:mejor\\s+)?(?:sean?|fueran?|fuesen?)|por)\\b' + edits.FILLER + '$');
+// "siempre SÍ QUIERO los aros", "mejor DÉJALE los aros", "REGRESA los aros": la parte que había cambiado vuelve
+const RESTORE_RE = /\b(?:si\s+si|siempre\s+si|si\s+(?:quiero|queria|ponle|ponme|pon|dej[ae]\w*|van?)|mejor\s+si|dej[ae](?:l[aeo]s?|me(?:l[oa]s?)?)?|regres[ae]\w*|devuelv\w+|vuelv\w+\s+a\s+poner\w*)\b/;
+// "las papas MEJOR francesas", "los aros MEJOR papas"
+const RATHER_GAP_RE = new RegExp('^[\\s,]*(?:mejor|mas\\s+bien|prefiero)\\b' + edits.FILLER + '$');
+// "las papas (del combo) QUE SEAN xl"
+const SIZE_AFTER_RE = /^\s*(?:[a-z0-9.]+\s+)?(?:(?:del|de\s+mi|en\s+el|en\s+mi)\s+(?:combo|paquete)\s+)?(?:que\s+)?(?:sean?|fueran?)\b/;
+// "agrándame las papas"
+const UPSIZE_RE = /\bagrand\w+/;
+// "déjelo como viene", "sin cambios", "quita el cambio": el combo vuelve a como se vende
+const COMBO_RESET_RE = /\b(?:como\s+(?:viene|vienen|venia|venian|estaba|estaban)|sin\s+(?:el\s+|los\s+|ningun\s+)?cambios?|quit\w*\s+(?:el|los|ese|esos)\s+cambios?|(?:combo|paquete)\s+(?:normal|original|tal\s+cual)|l[oa]s?\s+(?:que|de)\s+(?:trae|traia|siempre)|dej[ae]l[oa]s?\s+(?:normal|normales)|ya\s+no\s+(?:l[oa]s?\s+)?cambie[sn]?)\b/;
+// Pregunta por el precio de un cambio: se contesta antes de hacerlo
+const PRICE_Q_RE = /\b(?:cuanto|cuanta|precio|costo|cuesta|cuestan|costaria|costarian|sale|salen|saldria|vale|valen|diferencia)\b/;
+// "¿se pueden hacer cambios en los combos?"
+const COMBO_CHANGE_Q_RE = /\b(?:cambi\w+|sustitu\w+|ree?mplaz\w+|modific\w+|mejorar|intercambi\w+|en\s+(?:vez|lugar)\s+del?)\b/;
+const COMBO_WORD_RE = /\b(?:combos?|paquetes?)\b/;
+// Tras "¿se lo cambio?"
+const CHANGE_YES_RE = /^(?:si+|sip|simon|claro|va|ok|okey|oki|dale|sale|adelante|por favor|porfa|cambi[ae]l[oa]s?|cambi[ae]mel[oa]s?|hazlo|hagalo|asi|esta bien|de acuerdo)\b/;
 
 const fmt = n => `$${Number(n || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 })}`;
 
@@ -432,6 +457,502 @@ class OrderBot {
     if (keys.some(k => k === 'papas' || k === 'papas_burger')) st.papasOffered = true;
   }
 
+  // ── Cambios dentro de un combo: "en vez de aros, papas M" (se cobra la diferencia) ──
+  /** El producto del renglón, si es un combo con sus partes definidas (`componentes`). */
+  _comboProduct(line) {
+    const p = line && this._product(line.key);
+    return (p && p.tipo === 'combo' && Array.isArray(p.componentes) && p.componentes.length) ? p : null;
+  }
+
+  /**
+   * Lee los cambios que el cliente pide dentro de un combo:
+   *   "en vez de aros, papas M" · "papas en vez de aros" · "cambia las papas por salchipapas"
+   *   "los aros que sean papas" · "con las papas XL" · "sin aros" · "déjelo como viene"
+   * Solo se cambian guarniciones por guarniciones; la diferencia de precio la calcula el parser.
+   * Los combos nuevos quedan con `cambios` y `cambioNota`; los que ya estaban anotados van en
+   * plan.comboChanges. Devuelve las menciones ya atendidas (no son productos aparte).
+   */
+  _readComboChanges(st, roles, t, pending, plan) {
+    const used = new Set();
+    const refs = new Map();
+    const prods = roles.filter(r => !r.generic);
+    const cartCombos = (st.cart || []).filter(c => this._comboProduct(c));
+    const named = prods.filter(r => r.role === 'add' && this._comboProduct(r.line));
+    if (!named.length && !cartCombos.length) return { used, refs };
+
+    const fam = k => (k === 'papas_burger' ? 'papas' : k);
+    const tipoOf = k => (this._product(fam(k)) || {}).tipo;
+    const isSide = r => !!r && tipoOf(r.line.key) === 'complemento';
+    const sizeSaid = l => (l.size && !l.sizeDefault ? l.size : null);
+    const delCombo = DEL_COMBO_RE.test(t);
+    const upsize = UPSIZE_RE.test(t);
+    const pendingCombo = pending && this._comboProduct(pending) ? pending : null;
+
+    // ¿A qué renglón se refiere cada combo nombrado? Al que ya tiene anotado, o a uno nuevo
+    const targetOf = new Map();
+    const newLines = new Set();
+    const firstNew = new Map();
+    for (const cm of named) {
+      const same = (st.cart || []).filter(c => c.key === cm.line.key);
+      const mine = pendingCombo && same.includes(pendingCombo) ? pendingCombo : same[same.length - 1];
+      const existing = !!mine && !cm.plus && (!cm.line.qtyExplicit || cm.line.qty === mine.qty);
+      const first = firstNew.get(cm.line.key);
+      if (!existing && first && (cm.refLike || cm.definite) && !cm.plus && !cm.line.qtyExplicit) {
+        // "combo amigos y combo duo, en el duo cambia…": habla del que acaba de pedir, no de otro
+        targetOf.set(cm, first);
+        used.add(cm);
+        for (const [k, v] of Object.entries(cm.line.options || {})) {
+          if (first.options[k]) continue;
+          first.options[k] = v;
+          first.missing = first.missing.filter(x => x !== k);
+        }
+        continue;
+      }
+      targetOf.set(cm, existing ? mine : cm.line);
+      if (!existing) { newLines.add(cm.line); if (!first) firstNew.set(cm.line.key, cm.line); }
+    }
+    // El texto sin los combos nombrados ni "del combo": "las papas DEL COMBO DUO por salchipapas" se lee de corrido
+    let tm = t;
+    const mask = (a, b) => { tm = tm.slice(0, a) + ' '.repeat(Math.max(0, b - a)) + tm.slice(b); };
+    for (const cm of named) {
+      const pre = /\b(?:del|al|de|en|a|para)\s+(?:(?:el|mi|mis|los|su)\s+)?$/.exec(t.slice(0, cm.pos));
+      mask(pre ? pre.index : cm.pos, cm.end);
+    }
+    tm = tm.replace(new RegExp(DEL_COMBO_RE.source, 'g'), m => ' '.repeat(m.length));
+    const seq = prods.filter(r => !named.includes(r));
+    // Parte cambiada o quitada que el cliente pide de vuelta: "siempre sí quiero los aros"
+    const restorable = (X) => {
+      const key = fam(X.line.key);
+      if (X.plus || X.line.qtyExplicit) return null;
+      for (const line of linesFor(X, false)) {
+        const part = partsOf(line).find(x => x.changed && x.orig.key === key && (!x.now || x.now.key !== key));
+        if (part) return { line, part };
+      }
+      return null;
+    };
+
+    // Copias de trabajo: los cambios se suman ahí y al final se dejan en el renglón nuevo o en el plan
+    const work = new Map();
+    const scratch = (line) => {
+      if (!work.has(line)) {
+        work.set(line, {
+          key: line.key, slots: [], tipo: null, sinPapas: false, notices: [], ask: null,
+          cambios: (line.cambios || []).map(c => ({ slot: c.slot, a: c.a ? { ...c.a } : null })),
+        });
+      }
+      return work.get(line);
+    };
+    const put = (w, slot, a) => {
+      const orig = this._product(w.key).componentes[slot];
+      w.cambios = w.cambios.filter(c => c.slot !== slot);
+      const same = a && a.key === orig.key && (a.size || null) === (orig.size || null); // igual que como viene: no es cambio
+      if (!same) w.cambios.push({ slot, a: a ? { key: a.key, size: a.size || null } : null });
+      w.cambios.sort((x, y) => x.slot - y.slot);
+      if (!w.slots.includes(slot)) w.slots.push(slot);
+    };
+    const partsOf = line => parser.comboParts(this.menu, scratch(line));
+    const touched = w => !!w && (w.slots.length > 0 || w.sinPapas || w.notices.length > 0 || w.ask != null);
+
+    // Combos a los que puede referirse una mención: el nombrado en el mensaje, el de la pregunta
+    // pendiente y, si la frase es clara, el último del pedido
+    const linesFor = (X, strongOnly) => {
+      const before = named.filter(cm => cm.pos < X.pos).reverse();
+      const order = [...before, ...named.filter(cm => !before.includes(cm))].map(cm => targetOf.get(cm));
+      // Tiene ese producto anotado aparte y no nombró el combo: habla de su producto
+      if (!order.length && !delCombo && this._cartMatches(st, X.line).length) return [];
+      if (pendingCombo) order.push(pendingCombo);
+      if (!strongOnly || delCombo) order.push(...[...cartCombos].reverse());
+      return [...new Set(order)];
+    };
+    const findPart = (X, strongOnly) => {
+      const key = fam(X.line.key);
+      const said = sizeSaid(X.line);
+      for (const line of linesFor(X, strongOnly)) {
+        const cands = partsOf(line).filter(x => x.now && x.now.key === key);
+        if (!cands.length) continue;
+        // Primero la parte del tamaño dicho y, entre iguales, la que sigue como viene
+        const rank = x => (said && x.now.size !== said ? 2 : 0) + (x.changed ? 1 : 0);
+        cands.sort((a, b) => rank(a) - rank(b));
+        return { line, part: cands[0] };
+      }
+      return null;
+    };
+    const replacement = (Y, part) => this._comboReplacement(Y.line, part);
+
+    // "combo amigos con papas XL": el tamaño dicho junto a las papas del combo
+    for (const cm of named) {
+      const size = cm.line.papasSize;
+      const loose = this._product('papas');
+      if (!size || !loose) continue;
+      const line = targetOf.get(cm);
+      const cands = partsOf(line).filter(x => x.now && x.now.key === 'papas' && x.now.size !== size)
+        .sort((a, b) => (a.changed ? 1 : 0) - (b.changed ? 1 : 0));
+      if (!cands.length) continue;
+      const w = scratch(line);
+      if (!parser.sizeAvailable(loose, size) || !this._papasTypes(size).length) { w.notices.push(`Por ahora no tenemos papas ${size} 😔`); continue; }
+      put(w, cands[0].slot, { key: 'papas', size });
+    }
+
+    // Parejas "esto por aquello" entre las guarniciones mencionadas
+    const claimed = new Set();
+    const pairs = [];
+    const claim = (X, Y, kind) => { pairs.push({ X, Y, kind }); claimed.add(X); if (Y) claimed.add(Y); };
+    const free = r => !!r && !claimed.has(r) && isSide(r);
+    const canBeNew = r => free(r) && (r.role === 'add' || r.role === 'set');
+    for (let i = 0; i < seq.length; i++) {
+      const X = seq[i];
+      if (!free(X)) {
+        // "combo familiar sin coca": la bebida del combo se puede quitar (no cambiar por otra cosa)
+        if (!claimed.has(X) && X.role === 'remove' && X.via !== 'instead' && X.via !== 'swapVerb' && tipoOf(X.line.key) === 'bebida') claim(X, null, 'drop');
+        continue;
+      }
+      const next = seq[i + 1];
+      const gapNext = next ? tm.slice(X.end, next.pos) : '';
+      const lead = tm.slice(seq[i - 1] ? seq[i - 1].end : 0, X.pos);
+      // "no le quites los aros", "siempre sí quiero los aros", "mejor déjale los aros": la parte vuelve a como viene
+      if ((X.role === 'keep' || ((X.role === 'add' || X.role === 'set') && RESTORE_RE.test(lead))) && restorable(X)) { claim(X, null, 'restore'); continue; }
+      if (X.role === 'keep') continue;
+      // Lo que pide a cambio y no es guarnición ("cambia los aros por una coca")
+      const notSide = r => (!!r && !r.generic && !claimed.has(r) && !isSide(r) && (r.role === 'add' || r.role === 'set') ? r : null);
+      if (X.role === 'remove' && X.via === 'instead') {
+        const prev = seq[i - 1];
+        const before = notSide(prev) && X.viaStart != null && SWAP_NEAR_RE.test(tm.slice(prev.end, X.viaStart)) ? prev : null;
+        if (canBeNew(next)) claim(X, next, 'swap');                                   // "en vez de aros, papas M"
+        else claim(X, notSide(next) || before, 'ask');                                // "en vez de aros…" y no dijo qué
+      } else if (X.role === 'remove' && X.via === 'swapVerb') {
+        if (canBeNew(next) && edits.SWAP_TO_RE.test(gapNext)) claim(X, next, 'swap'); // "cambia los aros por papas"
+        else if (sizeSaid(X.line) || upsize) claim(X, X, 'size');                     // "cambia las papas a XL"
+        else claim(X, edits.SWAP_TO_RE.test(gapNext) ? notSide(next) : null, 'ask');  // "¿me cambia los aros?" y no dijo por cuál
+      } else if (X.role === 'remove') {
+        if (canBeNew(next) && next.viaRather) claim(X, next, 'weak');                 // "sin aros, mejor papas"
+        else claim(X, null, 'drop');                                                  // "sin aros"
+      } else if (X.role === 'add' || X.role === 'set') {
+        const nextOut = free(next) && next.role === 'remove' && next.via === 'instead' && next.viaStart != null
+          && SWAP_NEAR_RE.test(tm.slice(X.end, next.viaStart));
+        if (nextOut) claim(next, X, 'swap');                                          // "papas M en vez de aros"
+        else if (canBeNew(next) && X.role === 'add' && (next.anaphora || SWAP_GAP_RE.test(gapNext) || (X.definite && RATHER_GAP_RE.test(gapNext)))) claim(X, next, 'swap'); // "las papas cámbialas por salchipapas", "los aros que sean papas"
+        else if (sizeSaid(X.line) || upsize) claim(X, X, 'size');                     // "las papas XL"
+      }
+    }
+
+    for (const { X, Y, kind } of pairs) {
+      if (kind === 'restore') {
+        const back = restorable(X);
+        if (!back) continue;
+        used.add(X);
+        put(scratch(back.line), back.part.slot, { ...this._product(back.line.key).componentes[back.part.slot] });
+        continue;
+      }
+      if (kind === 'size') {
+        // Mismo producto en otro tamaño: "las papas del combo XL"
+        const key = fam(X.line.key);
+        const p = this._product(key);
+        const sizes = p ? this._sizesFor({ key, options: {} }) : [];
+        const size = sizeSaid(X.line) || (upsize && sizes.length ? sizes[sizes.length - 1].nombre : null);
+        if (!p || !size) continue;
+        let found = null;
+        for (const line of linesFor(X, false)) {
+          const cands = partsOf(line).filter(x => x.now && x.now.key === key && x.now.size !== size && tipoOf(x.orig.key) === 'complemento')
+            .sort((a, b) => (a.changed ? 1 : 0) - (b.changed ? 1 : 0));
+          if (cands.length) { found = { line, part: cands[0] }; break; }
+        }
+        if (!found) {
+          // "agrándame las papas" y ya son las más grandes
+          const top = upsize && !X.plus && !X.line.qtyExplicit
+            ? linesFor(X, false).find(l => partsOf(l).some(x => x.now && x.now.key === key && x.now.size === size)) : null;
+          if (top) { used.add(X); scratch(top).notices.push(`Las ${parser.partName(this.menu, { key }, false)} de su ${this._product(top.key).nombre} ya son *${size}*, las más grandes 👍`); }
+          continue;
+        }
+        const { line, part } = found;
+        const isNamed = [...targetOf.values()].includes(line);
+        const answering = line === pendingCombo && key === 'papas' && st.state === 'ask_option' && !!st.asking && st.asking.what === 'papas';
+        const isRevert = part.changed && part.orig.key === key && (part.orig.size || null) === size;
+        // Sin una señal clara, "papas XL" es una orden aparte (como siempre)
+        const ok = !X.plus && !X.line.qtyExplicit && (delCombo || X.via === 'swapVerb' || upsize || SIZE_AFTER_RE.test(t.slice(X.end))
+          || (isNamed && X.definite) || (line === pendingCombo && (X.definite || answering))
+          || (isRevert && (X.definite || X.viaRather || plan.flags.noLead)));
+        if (!ok) continue;
+        used.add(X);
+        const w = scratch(line);
+        if (!parser.sizeAvailable(p, size) || (key === 'papas' && !this._papasTypes(size).length)) {
+          w.notices.push(`Por ahora no tenemos ${parser.partName(this.menu, { key, size })} 😔`);
+          continue;
+        }
+        put(w, part.slot, { key, size });
+        // "no, las papas normales" regresa el tamaño: ahí "normales" no es el tipo
+        if (key === 'papas' && X.line.options.papas && !isRevert) w.tipo = X.line.options.papas;
+        continue;
+      }
+      // "sin aros" y "no quiero aros, mejor papas" solo valen si se habla del combo (lo nombró o se le está preguntando)
+      const found = findPart(X, kind === 'weak' || kind === 'drop');
+      if (!found) continue;
+      const { line, part } = found;
+      if (kind === 'ask') {
+        // No dijo por cuál (o pidió algo que no es guarnición): se le pregunta
+        if (tipoOf(part.orig.key) !== 'complemento') continue;
+        const w = scratch(line);
+        used.add(X);
+        if (Y) { used.add(Y); w.notices.push('En los combos se cambia una guarnición por otra 👍'); }
+        if (w.ask == null) w.ask = part.slot;
+        continue;
+      }
+      const w = scratch(line);
+      if (kind === 'drop') {
+        if (!['complemento', 'bebida'].includes(tipoOf(part.orig.key))) continue;
+        if (fam(X.line.key) === 'papas' && !part.changed) {
+          // Las papas que trae el combo: es el "sin papas" de siempre. Ya anotado, lo lleva el paso de la pregunta
+          if (!newLines.has(line)) continue;
+          w.sinPapas = true;
+        } else put(w, part.slot, null);
+        used.add(X);
+        continue;
+      }
+      const rep = replacement(Y, part);
+      if (!rep) continue;
+      used.add(X);
+      used.add(Y);
+      if (rep.off) { w.notices.push(rep.off); continue; }
+      put(w, part.slot, rep.a);
+      if (rep.tipo) w.tipo = rep.tipo;
+      if (rep.notice) w.notices.push(rep.notice);
+    }
+
+    // Sin productos de por medio: "déjelo como viene", "no, déjelas medianas"
+    if (![...work.values()].some(touched)) {
+      const target = [...new Set([...named.map(cm => targetOf.get(cm)), pendingCombo, ...[...cartCombos].reverse()])]
+        .find(l => l && !newLines.has(l) && (l.cambios || []).length);
+      if (target && COMBO_RESET_RE.test(t)) {
+        const w = scratch(target);
+        const comp = this._product(target.key).componentes;
+        const resetAt = t.search(COMBO_RESET_RE);
+        // "deje los aros como vienen": solo esa parte. Sin decir cuál, el combo completo
+        const slots = new Set();
+        for (const r of prods) {
+          if (used.has(r) || !isSide(r) || r.plus || r.line.qtyExplicit) continue;
+          if (!(r.definite || r.role === 'remove' || r.end <= resetAt)) continue;
+          const key = fam(r.line.key);
+          const own = w.cambios.filter(c => comp[c.slot].key === key);
+          const hit = own.length ? own : w.cambios.filter(c => c.a && c.a.key === key);
+          if (!hit.length) continue;
+          hit.forEach(c => slots.add(c.slot));
+          used.add(r);
+        }
+        for (const c of [...w.cambios]) if (!slots.size || slots.has(c.slot)) put(w, c.slot, { ...comp[c.slot] });
+      } else if (target && !prods.length && st.state !== 'ask_option' && (plan.flags.negative || plan.flags.swap || /\bdej[ae]l[oa]s?\b/.test(t))) {
+        for (const part of partsOf(target)) {
+          if (!part.changed || !part.now || part.now.key !== part.orig.key) continue;
+          if (parser.resolveSize(this._product(part.orig.key), t) === part.orig.size) put(scratch(target), part.slot, { key: part.orig.key, size: part.orig.size });
+        }
+      }
+    }
+
+    // El combo nombrado que ya estaba en el pedido no es otro combo: es al que se le hizo el cambio
+    for (const cm of named) {
+      const line = targetOf.get(cm);
+      const w = work.get(line);
+      if (newLines.has(line) || !touched(w)) continue;
+      used.add(cm);
+      refs.set(cm, line);
+      const tipo = cm.line.options.papas;
+      if (tipo && tipo !== parser.SIN_PAPAS && !w.tipo) w.tipo = tipo;
+    }
+    for (const [line, w] of work) {
+      if (!touched(w)) continue;
+      if (newLines.has(line)) line.cambioNota = this._commitComboChanges(line, w);
+      else plan.comboChanges.push({ target: line, ...w });
+    }
+    return { used, refs };
+  }
+
+  /**
+   * Con qué se cambia una parte del combo: solo una guarnición por otra. Sin tamaño dicho, el de la parte.
+   * @param {object} l    lo que pidió a cambio (renglón leído por el parser)
+   * @param {object} part la parte del combo (de parser.comboParts)
+   * @returns {{a:{key:string,size:string|null},tipo:string|null,notice:string|null}|{off:string}|null}
+   */
+  _comboReplacement(l, part) {
+    const key = l.key === 'papas_burger' ? 'papas' : l.key;
+    const p = this._product(key);
+    const origTipo = (this._product(part.orig.key) || {}).tipo;
+    if (!p || p.tipo !== 'complemento' || origTipo !== 'complemento') return null;
+    if (l.qtyExplicit && l.qty > 1) return null; // "en vez de aros, 2 papas": eso ya es otro pedido
+    let size = null;
+    if (p.tamanos && p.tamanos.length) {
+      const like = (part.now && part.now.size) || part.orig.size;
+      size = (l.size && !l.sizeDefault ? l.size : null) || (p.tamanos.some(x => x.nombre === like) ? like : null)
+        || (p.tamanos.find(x => !x._ocultoWeb) || p.tamanos[0]).nombre;
+    }
+    if (!parser.isAvailable(p) || (size && !parser.sizeAvailable(p, size))) {
+      return { off: `Por ahora no tenemos ${parser.partName(this.menu, { key, size })} 😔` };
+    }
+    let tipo = null;
+    let notice = null;
+    if (key === 'papas') {
+      const tipos = this._papasTypes();
+      if (!tipos.length) return { off: 'Por ahora no tenemos papas 😔' };
+      tipo = (l.options && l.options.papas) || null;
+      if (tipo && !tipos.includes(tipo)) { notice = this._noHayPapas(tipo, null); tipo = null; }
+    }
+    return { a: { key, size }, tipo, notice };
+  }
+
+  /** Guarniciones por las que se puede cambiar una parte del combo: "*papas*, *salchipapas* o *dedos de queso*". */
+  _swapChoices(part) {
+    const now = part.now || part.orig;
+    const names = this.menu.productos
+      .filter(q => q.tipo === 'complemento' && q.key !== now.key && parser.isAvailable(q) && (q.key !== 'papas' || this._papasTypes().length))
+      .map(q => `*${parser.partName(this.menu, { key: q.key }, false)}*`);
+    return names.length > 1 ? `${names.slice(0, -1).join(', ')} o ${names[names.length - 1]}` : (names[0] || '');
+  }
+
+  /** Deja en el renglón los cambios leídos y devuelve el aviso para el cliente. */
+  _commitComboChanges(line, w) {
+    const before = new Set((line.cambios || []).map(c => c.slot));
+    const tipoAntes = line.options.papas || null;
+    if (w.cambios && w.cambios.length) line.cambios = w.cambios.map(c => ({ slot: c.slot, a: c.a ? { key: c.a.key, size: c.a.size || null } : null }));
+    else delete line.cambios;
+    if (w.sinPapas) {
+      line.options.papas = parser.SIN_PAPAS;
+      line.missing = line.missing.filter(x => x !== 'papas');
+    }
+    const extra = this._syncComboPapas(line, w.tipo);
+    if (w.ask != null) {
+      // "¿me cambia los aros?" sin decir por cuál: se le pregunta antes que lo demás
+      line.cambioSlot = w.ask;
+      line.missing = ['cambio', ...line.missing.filter(x => x !== 'cambio')];
+    } else if ((w.slots || []).length && line.cambioSlot != null) {
+      delete line.cambioSlot; // ya dijo el cambio: no hace falta preguntar
+      line.missing = line.missing.filter(x => x !== 'cambio');
+    }
+    // Se avisa solo de lo que cambió o volvió a como viene ("cambia las papas a francesas" no cambia la parte)
+    const now = new Set((line.cambios || []).map(c => c.slot));
+    const slots = [...(w.slots || []), ...extra].filter(x => before.has(x) || now.has(x));
+    const tipoAhora = line.options.papas || null;
+    const tipoNote = (tipoAntes && tipoAhora && tipoAntes !== tipoAhora && tipoAntes !== parser.SIN_PAPAS && tipoAhora !== parser.SIN_PAPAS)
+      ? `Listo, papas ${tipoAhora.toLowerCase()} en su ${this._product(line.key).nombre} 👍` : '';
+    return [...(w.notices || []), this._changeNote(line, slots), tipoNote].filter(Boolean).join('\n');
+  }
+
+  /**
+   * Tras un cambio en el combo: ¿sigue llevando papas? De eso depende que se pregunte gajo o francesas.
+   * Devuelve las partes que pasaron a "sin papas".
+   */
+  _syncComboPapas(line, tipo = null, fresh = false) {
+    const p = this._comboProduct(line);
+    if (!p || !(p.opciones || []).includes('papas')) return [];
+    const papasNow = () => parser.comboParts(this.menu, line).filter(x => x.now && x.now.key === 'papas');
+    const converted = [];
+    // "Sin papas" en un combo con cambios: cada orden de papas queda como parte quitada
+    if (line.cambios && line.cambios.length && line.options.papas === parser.SIN_PAPAS) {
+      for (const x of papasNow()) {
+        const swappedIn = x.orig.key !== 'papas'; // papas que pidió a cambio de otra cosa
+        if (swappedIn && !fresh) continue;         // las pidió después de decir "sin papas": sí las quiere
+        line.cambios = line.cambios.filter(c => c.slot !== x.slot);
+        // Acaba de decir "sin papas": lo que cambió por papas vuelve a como viene
+        if (!swappedIn) line.cambios = [...line.cambios, { slot: x.slot, a: null }].sort((a, b) => a.slot - b.slot);
+        converted.push(x.slot);
+      }
+      if (!line.cambios.length) delete line.cambios;
+      delete line.options.papas;
+    }
+    const tipos = this._papasTypes();
+    if (!papasNow().length || !tipos.length) {
+      // Ya no lleva papas (o no hay): no se pregunta el tipo. Se recuerda el que había dicho, por si las regresa
+      if (line.options.papas !== parser.SIN_PAPAS) {
+        if (line.options.papas) line.papasPrev = line.options.papas;
+        delete line.options.papas;
+      }
+      line.missing = line.missing.filter(x => x !== 'papas');
+      return converted;
+    }
+    if (tipo && tipos.includes(tipo) && line.options.papas !== parser.SIN_PAPAS) {
+      // Lo dijo junto con el cambio ("cambia las papas a francesas"): ese tipo manda
+      line.options.papas = tipo;
+      line.missing = line.missing.filter(x => x !== 'papas');
+    } else if (!line.options.papas) {
+      const pick = [line.papasPrev].find(x => x && tipos.includes(x));
+      if (pick) {
+        line.options.papas = pick;
+        line.missing = line.missing.filter(x => x !== 'papas');
+      } else if (!line.missing.includes('papas')) line.missing.push('papas');
+    }
+    delete line.papasPrev;
+    return converted;
+  }
+
+  /** "Su Combo Amigos lleva *papas M* en vez de aros (+$15) 👍" */
+  _changeNote(line, slots) {
+    const p = this._product(line.key);
+    const parts = parser.comboParts(this.menu, line);
+    const cu = line.qty > 1 ? ' c/u' : '';
+    const lleva = [];
+    const sin = [];
+    const vuelve = [];
+    for (const s of [...new Set(slots)].sort((a, b) => a - b)) {
+      const x = parts[s];
+      if (!x) continue;
+      if (!x.changed) vuelve.push(parser.partName(this.menu, x.orig));
+      else if (!x.now) sin.push(parser.partName(this.menu, x.orig, false));
+      else {
+        const de = parser.partName(this.menu, x.orig, x.now.key === x.orig.key);
+        lleva.push(`*${parser.partName(this.menu, x.now)}* en vez de ${de} (${x.extra ? `+${fmt(x.extra)}${cu}` : 'mismo precio'})`);
+      }
+    }
+    const bits = [];
+    if (lleva.length) bits.push(`lleva ${this._join(lleva)}`);
+    if (sin.length) bits.push(`va sin ${this._join(sin)} (mismo precio)`);
+    if (vuelve.length) bits.push(`queda con ${this._join(vuelve)}, como viene`);
+    return bits.length ? `Su ${p.nombre} ${bits.join(' y ')} 👍` : '';
+  }
+
+  /** Aplica los cambios leídos para combos que ya estaban en el pedido. Devuelve los avisos. */
+  _applyComboChanges(st, plan) {
+    const msgs = [];
+    for (const ch of plan.comboChanges || []) {
+      if (!(st.cart || []).includes(ch.target)) continue;
+      const note = this._commitComboChanges(ch.target, ch);
+      if (note) msgs.push(note);
+      this._declineChanged(st, ch.target);
+      plan.changed = true;
+    }
+    plan.comboChanges = [];
+    return msgs;
+  }
+
+  /** Lo que el cliente cambió de su combo no se le vuelve a ofrecer ("¿le agrego aros?"). */
+  _declineChanged(st, line) {
+    if (!line.cambios || !line.cambios.length) return;
+    const keys = parser.comboParts(this.menu, line).filter(x => x.changed).map(x => x.orig.key);
+    if (keys.length) this._decline(st, keys);
+  }
+
+  /** "(papas M en vez de aros, sin cebolla)": cambios del combo e indicación del cliente, al repetir el pedido. */
+  _lineExtras(l) {
+    const bits = [...new Set([...(l.cambios || []), ...String(l.nota || '').split(', ')].filter(Boolean))];
+    return bits.length ? ` (${bits.join(', ')})` : '';
+  }
+
+  /** Regla de los combos, con un ejemplo sacado de los precios de hoy. */
+  _comboRule() {
+    let ejemplo = '';
+    for (const p of this.menu.productos) {
+      if (!this._comboProduct(p) || !parser.isAvailable(p)) continue;
+      const parts = parser.comboParts(this.menu, { key: p.key });
+      const sides = parts.filter(x => (this._product(x.orig.key) || {}).tipo === 'complemento');
+      for (const from of sides) {
+        const to = this.menu.productos.find(q => q.tipo === 'complemento' && q.key !== from.orig.key && parser.isAvailable(q)
+          && parser.listPrice(this.menu, q.key, from.orig.size) > parser.listPrice(this.menu, from.orig.key, from.orig.size));
+        if (!to) continue;
+        const size = (to.tamanos || []).some(x => x.nombre === from.orig.size) ? from.orig.size : null;
+        const extra = parser.listPrice(this.menu, to.key, size) - parser.listPrice(this.menu, from.orig.key, from.orig.size);
+        ejemplo = ` Por ejemplo, en el ${p.nombre}: ${parser.partName(this.menu, { key: to.key, size })} en vez de ${parser.partName(this.menu, from.orig, false)} son +${fmt(extra)}.`;
+        break;
+      }
+      if (ejemplo) break;
+    }
+    return `En los combos puede cambiar una guarnición por otra (papas, aros, salchipapas o dedos de queso) o pedirla más grande, y solo paga la diferencia 👍${ejemplo}`;
+  }
+
   /**
    * Lee el mensaje como pedido y como corrección del pedido, sin cambiar nada todavía.
    *   adds     renglones nuevos (ya sin lo que dijo que NO quiere)
@@ -461,10 +982,26 @@ class OrderBot {
     const { items: roles, flags } = edits.classify(t, items, rawNotes);
     const plan = {
       t, flags, adds: [], removes: [], sets: [], refs: [], declined: [], notes: [], loose: [],
-      ambiguous: null, genericNeg: new Set(), anaphora: false, changed: false,
+      ambiguous: null, genericNeg: new Set(), anaphora: false, changed: false, comboChanges: [],
     };
 
+    // Cambios dentro de un combo ("en vez de aros, papas M"): esas menciones no son productos aparte
+    const combo = this._readComboChanges(st, roles, t, pending, plan);
+    if (combo.used.size) {
+      // Lo que quede en el mensaje se suma al pedido; no reemplaza al producto por el que se preguntaba
+      flags.swap = roles.some(r => !r.generic && !combo.used.has(r) && (r.viaRather || ['oops', 'swapVerb', 'instead'].includes(r.via)));
+      flags.noLead = false;
+      flags.dangling = false;
+    }
+
     for (const it of roles) {
+      if (combo.used.has(it)) {
+        // El combo nombrado que ya tenía anotado: las indicaciones ("sin cebolla") van a ese renglón
+        const line = combo.refs.get(it);
+        it.final = line ? 'ref' : 'combo';
+        it.inCart = line ? [line] : [];
+        continue;
+      }
       if (it.generic) {
         if (it.role !== 'remove' && it.role !== 'bareNo') continue;
         const cand = (st.cart || []).filter(c => this._product(c.key)?.tipo === it.generic);
@@ -478,6 +1015,7 @@ class OrderBot {
       const l = it.line;
       const inCart = this._cartMatches(st, l);
       let role = it.role;
+      if (role === 'keep') { it.final = 'keep'; it.inCart = inCart; continue; } // "no le quites los aros": se queda como está
       // "no el combo triple" lo niega si lo tiene anotado; si no, es "no, el combo amigos"
       if (role === 'bareNo') { role = inCart.length ? 'remove' : 'add'; if (role === 'add') flags.noLead = true; }
       // "quita los aros y una coca" (no tenía coca): la coca sí la pide
@@ -499,7 +1037,7 @@ class OrderBot {
     }
 
     // Indicaciones: van con el producto dicho justo antes; si no hay, con el que sigue
-    const named = roles.filter(r => !r.generic && r.final !== 'remove');
+    const named = roles.filter(r => !r.generic && r.final !== 'remove' && r.final !== 'combo');
     const byItem = new Map();
     for (const n of rawNotes) {
       const prev = [...named].reverse().find(r => r.end <= n.pos);
@@ -529,7 +1067,7 @@ class OrderBot {
 
   /** Aplica al pedido lo que el cliente pidió quitar, las cantidades y las indicaciones. Devuelve los avisos. */
   _applyEdits(st, plan) {
-    const msgs = [];
+    const msgs = [...this._applyComboChanges(st, plan)];
     const gone = [];
     for (const r of plan.removes) {
       for (const c of r.targets) {
@@ -591,8 +1129,10 @@ class OrderBot {
    */
   _inferSwap(st, plan) {
     if (plan.adds.length !== 1 || plan.removes.length || plan.flags.additive) return;
-    if (!plan.flags.swap && !plan.anaphora) return;
     const add = plan.adds[0];
+    // Solo dijo el tipo de papas ("no, francesas"): también corrige
+    const soloTipo = add.key === 'papas' && !!add.options.papas && !add.qtyExplicit && (!add.size || add.sizeDefault || add.missing.includes('size'));
+    if (!plan.flags.swap && !plan.anaphora && !(soloTipo && plan.flags.noLead)) return;
     const p = this._product(add.key);
     if (!p) return;
     const cart = st.cart || [];
@@ -606,6 +1146,15 @@ class OrderBot {
         plan.adds = [];
         plan.swapNote = `Listo, papas ${add.options.papas.toLowerCase()} 👍`;
         plan.changed = true;
+      } else if (!papas.length && soloTipo) {
+        // Las papas que vienen con su combo o sus boneless
+        const con = cart.filter(c => c.options && c.options.papas && c.options.papas !== parser.SIN_PAPAS && !c.missing.includes('papas'));
+        if (con.length === 1 && con[0].options.papas !== add.options.papas && this._papasTypes().includes(add.options.papas)) {
+          con[0].options.papas = add.options.papas;
+          plan.adds = [];
+          plan.swapNote = `Listo, papas ${add.options.papas.toLowerCase()} en su ${this._lineName(con[0])} 👍`;
+          plan.changed = true;
+        }
       }
       return;
     }
@@ -687,6 +1236,7 @@ class OrderBot {
       }
       line.options.papas = parser.SIN_PAPAS;
       line.missing = line.missing.filter(x => x !== 'papas');
+      this._syncComboPapas(line, null, true); // en un combo con cambios queda anotado como parte quitada
       st.pendingNote = [`Va, su ${p.nombre} sin papas 👍`, st.pendingNote].filter(Boolean).join('\n');
       st.optionFails = 0;
       await this._askPendingOrMore(chat, st);
@@ -704,7 +1254,8 @@ class OrderBot {
     } else if (adds.length && removePending) {
       replaced = true; // "triple no, el combo amigos"
     }
-    if (!removePending && !adds.length && !plan.removes.length && !plan.sets.length && !plan.notes.length && !plan.loose.length) {
+    const hadCombo = plan.comboChanges.length > 0; // "en vez de aros, papas": cambió algo de su combo
+    if (!removePending && !adds.length && !plan.removes.length && !plan.sets.length && !plan.notes.length && !plan.loose.length && !hadCombo) {
       if (answer) return false; // contestó la pregunta: siguen las reglas de siempre
       // "triple no, el combo amigos" cuando ya es ese: se confirma y se repite la pregunta
       if (mentionedPending) {
@@ -754,7 +1305,9 @@ class OrderBot {
       this._take(st, adds);
     }
     // Solo dejó una indicación ("francesas, sin cebolla"): falta contestar la pregunta con las reglas de siempre
-    if (!removePending && !adds.length && !plan.removes.length && !plan.sets.length && st.cart.includes(line)) return false;
+    // Si cambió algo de su combo, se le repite la pregunta, salvo que en el mismo mensaje la haya contestado
+    if (!removePending && !adds.length && !plan.removes.length && !plan.sets.length && st.cart.includes(line)
+      && (!hadCombo || (answer && line.missing.includes(what)))) return false;
     st.fails = 0;
     await this._askPendingOrMore(chat, st);
     return true;
@@ -788,7 +1341,7 @@ class OrderBot {
    */
   async _tryAI(chat, st, text) {
     if (!ai.isEnabled()) return false;
-    const cart = this._priced(st).map(l => `${l.quantity} ${l.name}${l.nota ? ` (${l.nota})` : ''}`).join(', ');
+    const cart = this._priced(st).map(l => `${l.quantity} ${l.name}${this._lineExtras(l)}`).join(', ');
     const pending = st.state === 'ask_option' ? (st.cart[st.asking?.idx] || null) : null;
     let stateText = 'se le pidió que diga qué quiere pedir';
     if (st.state === 'more') stateText = 'ya tiene productos anotados; se le preguntó si desea agregar algo más';
@@ -801,7 +1354,7 @@ class OrderBot {
       text,
       negocio: this.menu.negocio,
       menuText: this._menuTextForAI(),
-      rulesText: `- ${this._papasRule().replace(/[*🍟]/g, '').replace(/\n/g, '\n- ')}`,
+      rulesText: `- ${this._papasRule().replace(/[*🍟]/g, '').replace(/\n/g, '\n- ')}\n- ${this._comboRule().replace(/[*👍]/g, '')} Si lo nuevo cuesta menos, el precio del combo no baja.`,
       scheduleText: SCHEDULE_TEXT,
       cartText: cart,
       stateText,
@@ -833,7 +1386,13 @@ class OrderBot {
     }
     const stillPending = pending && st.cart.includes(pending);
     // La respuesta a lo que se le preguntaba ("las de cáscara" → Gajo)
-    if (stillPending && out.opcion) {
+    if (stillPending && out.opcion && st.asking.what === 'cambio') {
+      const part = parser.comboParts(this.menu, pending)[pending.cambioSlot];
+      const side = parser.parseOrderText(this.menu, out.opcion)
+        .find(l => (this._product(l.key === 'papas_burger' ? 'papas' : l.key) || {}).tipo === 'complemento');
+      const rep = part && part.now && side ? this._comboReplacement(side, part) : null;
+      if (rep && rep.a) { this._setComboPart(st, pending, part.slot, rep.a, rep.tipo, rep.notice); changed = true; }
+    } else if (stillPending && out.opcion) {
       const what = st.asking.what;
       const p = this._product(pending.key);
       const o = parser.normalize(out.opcion);
@@ -844,12 +1403,16 @@ class OrderBot {
       if (v) {
         if (what === 'size') pending.size = v; else pending.options[what] = v;
         pending.missing = pending.missing.filter(x => x !== what);
+        if (v === parser.SIN_PAPAS) this._syncComboPapas(pending, null, true);
         changed = true;
       }
     }
     let added = [];
     if (out.pedido) {
-      const plan = this._readEdits(st, out.pedido);
+      const plan = this._readEdits(st, out.pedido, stillPending ? pending : null);
+      // "Combo Amigos en vez de aros papas M": cambio dentro de un combo que ya estaba anotado
+      const comboMsgs = this._applyComboChanges(st, plan);
+      if (comboMsgs.length) { msgs.push(...comboMsgs); changed = true; }
       let lines = plan.adds;
       // La IA repitió el producto por el que se preguntaba ("1 Combo Triple Dog con papas gajo"):
       // es la respuesta a la pregunta, no otro combo
@@ -905,6 +1468,9 @@ class OrderBot {
   async _maybeAnswer(chat, st, text, t) {
     const isQuestion = /\?/.test(String(text || '')) || QUESTION_RE.test(t);
     if (!isQuestion || ORDER_VERB_RE.test(t)) return false;
+    const combo = await this._answerComboChange(chat, st, text, t);
+    if (combo === 'answered') return true;
+    if (combo === 'request') return false; // "¿me cambia los aros por papas?": lo hace el paso normal
     if (PAPAS_FAQ_RE.test(t) && PAPAS_ASK_RE.test(t)) {
       await this._say(chat, this._papasRule());
       return true;
@@ -917,6 +1483,75 @@ class OrderBot {
     if (canAdd) st.lastAsked = lines.filter(l => parser.isAvailable(this._product(l.key)));
     await this._say(chat, parts.join('\n\n') + (canAdd && st.lastAsked.length ? '\n\n¿Se lo anoto? 😊' : ''));
     return true;
+  }
+
+  /**
+   * Preguntas sobre cambios en combos:
+   *   "¿cuánto es cambiar los aros por papas?"  → dice la diferencia y pregunta si lo cambia
+   *   "¿puedo pedir el combo amigos con papas en vez de aros?" → precio de ese combo y "¿se lo anoto así?"
+   *   "¿se pueden hacer cambios en los combos?" → la regla, con un ejemplo
+   * "¿Me cambia los aros por papas?" no es pregunta: es una petición y la atiende el paso normal.
+   * @returns {'answered'|'request'|null}
+   */
+  async _answerComboChange(chat, st, text, t) {
+    const pending = st.state === 'ask_option' ? (st.cart[st.asking?.idx] || null) : null;
+    const plan = this._readEdits(st, text, pending);
+    if (plan.comboChanges.length) {
+      const ch = plan.comboChanges.find(c => c.slots.length && st.cart.includes(c.target));
+      if (!ch || !PRICE_Q_RE.test(t)) return 'request';
+      // Precio del cambio, sin hacerlo todavía
+      const idx = st.cart.indexOf(ch.target);
+      const antes = parser.priceLine(this.menu, ch.target);
+      const prueba = { ...ch.target, options: { ...ch.target.options }, missing: [...ch.target.missing], cambios: ch.cambios };
+      const despues = parser.priceLine(this.menu, prueba);
+      const partes = parser.comboParts(this.menu, prueba).filter(x => ch.slots.includes(x.slot));
+      const que = this._join(partes.map(x => (x.changed ? parser.changeText(this.menu, x) : `${parser.partName(this.menu, x.orig)} como viene`)));
+      const dif = despues.unitPrice - antes.unitPrice;
+      const cuanto = dif > 0 ? `son +${fmt(dif)}` : (dif < 0 ? `son ${fmt(-dif)} menos` : 'no cambia el precio');
+      st.changeAsked = { idx, key: ch.target.key, cambios: ch.cambios, slots: ch.slots, tipo: ch.tipo, sinPapas: false, at: Date.now() };
+      await this._say(chat, `En su ${antes.name}, ${que}: ${cuanto} (quedaría en ${fmt(despues.unitPrice)}${ch.target.qty > 1 ? ' c/u' : ''}). ¿Se lo cambio? 😊`);
+      return 'answered';
+    }
+    const nuevos = plan.adds.filter(l => l.cambios && l.cambios.length);
+    if (nuevos.length) {
+      const canAdd = st.state === 'ordering' || st.state === 'more';
+      const rows = nuevos.map((l) => {
+        const pl = parser.priceLine(this.menu, l);
+        return `*${pl.name}* con ${pl.cambiosPrecio.join(', ')}: *${fmt(pl.unitPrice)}*`;
+      });
+      if (canAdd) st.lastAsked = nuevos;
+      await this._say(chat, rows.join('\n') + (canAdd ? '\n¿Se lo anoto así? 😊' : ''));
+      return 'answered';
+    }
+    if (plan.adds.some(l => l.cambioSlot != null)) return 'request';
+    if (COMBO_CHANGE_Q_RE.test(t) && COMBO_WORD_RE.test(t)) {
+      await this._say(chat, `Sí 🙌 ${this._comboRule()}`);
+      return 'answered';
+    }
+    return null;
+  }
+
+  /** Tras "¿se lo cambio?" (preguntó cuánto costaba un cambio en su combo): "sí" lo hace, "no" lo deja como está. */
+  async _onChangeAsked(chat, st, t) {
+    const ask = st.changeAsked;
+    if (!ask) return false;
+    st.changeAsked = null;
+    const line = (st.cart || [])[ask.idx];
+    if (!line || line.key !== ask.key || Date.now() - (ask.at || 0) > 30 * MIN) return false;
+    if (CHANGE_YES_RE.test(t)) {
+      const note = this._commitComboChanges(line, { ...ask, notices: [] });
+      this._declineChanged(st, line);
+      st.pendingNote = [st.pendingNote, note].filter(Boolean).join('\n') || null;
+      st.fails = 0;
+      await this._askPendingOrMore(chat, st);
+      return true;
+    }
+    if (PLAIN_NO_RE.test(t) || /^(?:no+|nel|mejor no|asi no|dejalo|dejelo)\b/.test(t)) {
+      st.pendingNote = [st.pendingNote, 'Va, se queda como está 👍'].filter(Boolean).join('\n');
+      await this._askPendingOrMore(chat, st);
+      return true;
+    }
+    return false;
   }
 
   /** "-reset": olvidar todo del chat para probar como cliente nuevo. */
@@ -1262,6 +1897,7 @@ class OrderBot {
   }
 
   async _onOrdering(chat, st, text, t) {
+    if (await this._onChangeAsked(chat, st, t)) return;
     if (RESET_RE.test(t)) { st.cart = []; await this._say(chat, 'Listo, sin pedido 👍 Aquí estamos cuando guste.'); this._reset(st); return; }
     if ((YES_RE.test(t) || ACCEPT_ASKED_RE.test(t)) && st.lastAsked && st.lastAsked.length) {
       const asked = st.lastAsked; st.lastAsked = null;
@@ -1287,6 +1923,8 @@ class OrderBot {
     this._applyGenericQty(st, t, lines);
     if (lines.length) editMsgs.push(...this._applyLooseNotes(st, plan));
     if (editMsgs.length) st.pendingNote = [st.pendingNote, ...editMsgs].filter(Boolean).join('\n');
+    // Solo corrigió algo de lo que ya tenía anotado: se le muestra cómo quedó
+    if (!lines.length && plan.changed && (st.cart || []).length) { st.fails = 0; return this._askPendingOrMore(chat, st); }
     if (!lines.length) {
       if (negOnly) {
         await this._say(chat, 'Va 👍 ¿Qué le gustaría pedir? 😊');
@@ -1335,10 +1973,13 @@ class OrderBot {
   _take(st, lines) {
     st.lastAsked = null;
     const { ok, note } = this._filterAvailable(lines);
+    // Combos pedidos con cambios: se le dice cómo quedó y lo que cambió ya no se le ofrece
+    const cambioNotes = ok.map(l => l.cambioNota).filter(Boolean);
+    for (const l of ok) this._declineChanged(st, l);
     this._addLines(st, ok);
     const papasNote = this._fixPapas(st);
     const autoNote = this._autoFill(st);
-    const notes = [st.pendingNote, note, autoNote, papasNote].filter(Boolean);
+    const notes = [st.pendingNote, note, ...cambioNotes, autoNote, papasNote].filter(Boolean);
     st.pendingNote = notes.length ? notes.join('\n') : null;
   }
 
@@ -1356,11 +1997,15 @@ class OrderBot {
     for (const l of lines) {
       // Sumar a un renglón igual ya completo
       const same = st.cart.find(c => c.key === l.key && c.size === l.size && !c.missing.length && !l.missing.length
-        && (c.nota || '') === (l.nota || '') && JSON.stringify(c.options) === JSON.stringify(l.options));
+        && (c.nota || '') === (l.nota || '') && JSON.stringify(c.options) === JSON.stringify(l.options)
+        && JSON.stringify(c.cambios || []) === JSON.stringify(l.cambios || []));
       if (same) same.qty += l.qty;
       else {
         const line = { key: l.key, qty: l.qty, size: l.size, options: { ...l.options }, missing: [...l.missing] };
         if (l.nota) line.nota = l.nota; // "sin cebolla"
+        // Combo con cambios: "en vez de aros, papas M"
+        if (l.cambios && l.cambios.length) line.cambios = l.cambios.map(c => ({ slot: c.slot, a: c.a ? { key: c.a.key, size: c.a.size || null } : null }));
+        if (l.cambioSlot != null) line.cambioSlot = l.cambioSlot; // falta saber por cuál cambia esa parte
         st.cart.push(line);
       }
     }
@@ -1387,7 +2032,19 @@ class OrderBot {
 
   _questionFor(line, what, st) {
     const p = this._product(line.key);
-    const label = p.key === 'papas_burger' || p.key === 'papas' ? '' : `${p.nombre}: `;
+    let label = p.key === 'papas_burger' || p.key === 'papas' ? '' : `${p.nombre}: `;
+    // Orden de papas aparte cuando ya hay un combo o boneless con papas: se dice de cuáles se pregunta
+    if (p.key === 'papas' && what === 'papas' && ((st || this._st || {}).cart || []).some(c => c !== line && c.key !== 'papas' && c.key !== 'papas_burger' && (this._product(c.key)?.opciones || []).includes('papas'))) {
+      label = `Orden de papas${line.size ? ` ${line.size}` : ''}: `;
+    }
+    if (what === 'cambio') {
+      const part = parser.comboParts(this.menu, line)[line.cambioSlot];
+      const now = part ? (part.now || part.orig) : null;
+      const q = now ? this._product(now.key) : null;
+      const de = now ? `${q && q.articulo ? q.articulo + ' ' : ''}*${parser.partName(this.menu, now, false)}*` : 'esa parte';
+      const opciones = part ? this._swapChoices(part) : '';
+      return `¿Por cuál le cambio ${de} de su ${p.nombre}?${opciones ? ` Puede ser ${opciones}; solo paga la diferencia 👍` : ''}`;
+    }
     if (what === 'size') {
       const sizes = this._sizesFor(line);
       if (p.key === 'papas' && this._puedeComplemento(line, st)) {
@@ -1444,6 +2101,8 @@ class OrderBot {
     if (!line) return this._askPendingOrMore(chat, st);
     const p = this._product(line.key);
     if (this._wantsCancelAll(t)) return this._cancelAll(chat, st);
+    if (await this._onChangeAsked(chat, st, t)) return;
+    if (what === 'cambio') return this._onSwapAnswer(chat, st, text, t, line);
     // "que sean 2", "mejor dos": la cantidad del producto por el que se pregunta
     const qtyOnly = QTY_ONLY_RE.exec(t);
     if (qtyOnly) {
@@ -1605,6 +2264,89 @@ class OrderBot {
     await this._askPendingOrMore(chat, st);
   }
 
+  /** Cambia una parte del combo por `a` (null: sin esa parte) y deja listo el aviso. Cierra la pregunta "¿por cuál?". */
+  _setComboPart(st, line, slot, a, tipo = null, notice = null) {
+    const orig = this._product(line.key).componentes[slot];
+    const same = !!a && a.key === orig.key && (a.size || null) === (orig.size || null);
+    const cambios = (line.cambios || []).filter(c => c.slot !== slot);
+    if (!same) cambios.push({ slot, a: a ? { key: a.key, size: a.size || null } : null });
+    cambios.sort((x, y) => x.slot - y.slot);
+    delete line.cambioSlot;
+    line.missing = line.missing.filter(x => x !== 'cambio');
+    const note = this._commitComboChanges(line, { cambios, slots: [slot], tipo: tipo || null, sinPapas: false, notices: [notice].filter(Boolean) });
+    this._declineChanged(st, line);
+    st.pendingNote = [st.pendingNote, note].filter(Boolean).join('\n') || null;
+    st.fails = 0;
+  }
+
+  /**
+   * Respuesta a "¿por cuál le cambio los aros?": una guarnición ("papas", "por salchipapas XL", "gajo"),
+   * "quítelos" (sin esa parte) o "déjelo así". Lo demás (otro producto, quitar el combo) sigue las
+   * reglas de siempre; si no se entiende dos veces, el combo se queda como viene (sin ciclarse).
+   */
+  async _onSwapAnswer(chat, st, text, t, line) {
+    const p = this._product(line.key);
+    const slot = line.cambioSlot;
+    const part = parser.comboParts(this.menu, line)[slot];
+    const drop = () => { delete line.cambioSlot; line.missing = line.missing.filter(x => x !== 'cambio'); };
+    if (!part || !part.now) { drop(); return this._askPendingOrMore(chat, st); }
+    const fam = k => (k === 'papas_burger' ? 'papas' : k);
+    const isSide = l => (this._product(fam(l.key)) || {}).tipo === 'complemento';
+    const apply = (a, tipo, notice) => this._setComboPart(st, line, slot, a, tipo, notice);
+
+    const lines = parser.parseOrderText(this.menu, text);
+    const tf = parser.fixTypos(this.menu, t);
+    const { items: roles } = edits.classify(tf, lines.map(l => ({ pos: l.pos, end: l.end, line: l })), edits.extractNotes(tf, lines));
+    const asked = fam(part.now.key);
+    const news = roles.filter(r => isSide(r.line) && (r.role === 'add' || r.role === 'set'));
+    // Lo demás del mensaje: repetir la parte que cambia ("en vez de los aros") o pedir otra cosa ("y una coca")
+    const rest = roles.filter(r => !news.includes(r) && !(r.role === 'remove' && fam(r.line.key) === asked));
+    // "gajo" / "francesas" a secas: papas de ese tipo
+    let pick = news.length === 1 ? news[0].line : null;
+    if (!roles.length) {
+      const tipo = parser.resolveOption(this.menu, 'papas', t);
+      if (tipo && tipo !== parser.SIN_PAPAS) pick = { key: 'papas', qty: 1, size: null, sizeDefault: true, options: { papas: tipo }, missing: [] };
+    }
+    if (pick && rest.every(r => r.role === 'add' && !isSide(r.line))) {
+      const rep = this._comboReplacement(pick, part);
+      if (rep && rep.off) {
+        const opciones = this._swapChoices(part);
+        await this._say(chat, `${rep.off}${opciones ? ` Puede ser ${opciones}.` : ''}`);
+        return;
+      }
+      if (rep) {
+        apply(rep.a, rep.tipo, rep.notice);
+        if (rest.length) this._take(st, rest.map(r => r.line)); // "salchipapas, y una coca"
+        return this._askPendingOrMore(chat, st);
+      }
+    }
+    if (!roles.length) {
+      // "quítelos", "sin eso": el combo va sin esa parte
+      if (/^(?:mejor\s+)?(?:(?:quit|elimin|retir)\w+|sin(?:\s+(?:es[oa]s?|ell[oa]s|nada))?)(?:\s+(?:porfa|por\s+favor))?$/.test(t)) {
+        apply(null, null, null);
+        return this._askPendingOrMore(chat, st);
+      }
+      // "no", "déjelo así", "como viene": se queda como estaba
+      if (PLAIN_NO_RE.test(t) || NO_RE.test(t) || COMBO_RESET_RE.test(t)
+        || /^(?:mejor\s+no|asi\s+no|asi\s+dej[ae]l[oa]s?|dej[ae]l[oa]s?|olvid[ae]l[oa]|ya\s+no|siempre\s+no|por\s+ningun[oa]?)\b/.test(t)) {
+        drop();
+        st.pendingNote = [st.pendingNote, 'Va, se queda como viene 👍'].filter(Boolean).join('\n');
+        return this._askPendingOrMore(chat, st);
+      }
+    }
+    // Otra cosa: "y una coca", "mejor quita el combo", "sin aros"…
+    if (await this._optionEdit(chat, st, text, t, line, p, 'cambio')) return;
+    st.optionFails = (st.optionFails || 0) + 1;
+    // Las reglas no lo entendieron ("los deditos"): que lo lea la IA antes de repetir la pregunta
+    if (st.optionFails === 1 && await this._tryAI(chat, st, text)) return;
+    if (st.optionFails >= 2) {
+      drop();
+      st.pendingNote = [st.pendingNote, 'Lo dejo como viene 👍 Si quiere cambiarlo, dígame por cuál.'].filter(Boolean).join('\n');
+      return this._askPendingOrMore(chat, st);
+    }
+    await this._say(chat, `Perdón, no le entendí 😅 ${this._questionFor(line, 'cambio', st)}\nSi lo prefiere como viene, dígame *así está bien*.`);
+  }
+
   _priced(st) {
     return (st.cart || []).map(l => parser.priceLine(this.menu, l)).filter(Boolean);
   }
@@ -1663,13 +2405,14 @@ class OrderBot {
     const offer = sugs.map(s => `${s.texto} (${s.prefijo || ''}${fmt(this._price(s.key, s.tamano))})`);
     const list = offer.length > 1 ? `${offer.slice(0, -1).join(', ')} o ${offer[offer.length - 1]}` : (offer[0] || '');
     // Repite en corto lo que lleva, para que el cliente vea que se le entendió bien
-    const llevo = this._priced(st).map(l => `${l.quantity} ${l.name}${l.nota ? ` (${l.nota})` : ''}`).join(', ');
+    const llevo = this._priced(st).map(l => `${l.quantity} ${l.name}${this._lineExtras(l)}`).join(', ');
     const nota = st.orderNote ? `\n📝 ${st.orderNote}` : '';
     return `Anotado ✅ ${llevo} — *${fmt(this._subtotal(st))}*${nota}\n¿Algo más?${list ? ` Tenemos ${list} 😋` : ''}${this._papasOffer(st)}`;
   }
 
   async _onMore(chat, st, text, t) {
     if (this._wantsCancelAll(t)) return this._cancelAll(chat, st);
+    if (await this._onChangeAsked(chat, st, t)) return;
     // Números de las sugerencias: "1", "1 y 2", "1,3"
     if (/^\s*[1-4](\s*(,|y|\s)\s*[1-4])*\s*$/.test(t)) {
       const picks = [...new Set(t.match(/[1-4]/g).map(Number))];
@@ -1830,7 +2573,7 @@ class OrderBot {
   _looksLikeOrderEdit(st, text, t) {
     if (this._wantsCancelAll(t)) return true;
     const plan = this._readEdits(st, text);
-    if (plan.adds.length || plan.removes.length || plan.sets.length || plan.declined.length) return true;
+    if (plan.adds.length || plan.removes.length || plan.sets.length || plan.declined.length || plan.comboChanges.length) return true;
     return EDIT_HINT_RE.test(t) && !/\d/.test(t) && t.length < 40;
   }
 
@@ -1850,7 +2593,11 @@ class OrderBot {
         unitPrice: l.unitPrice,
         price: l.price,
         customizations: [l.detalle, ...l.extras].filter(Boolean).join(' · '),
-        specifications: l.nota || '', // indicación del cliente ("sin cebolla"); la cocina la ve resaltada
+        // Cambios del combo (con lo que se cobra de más) e indicación del cliente ("sin cebolla"); la cocina lo ve resaltado
+        specifications: [
+          l.cambiosPrecio.map(x => (l.quantity > 1 && /\+\$/.test(x) ? `${x} c/u` : x)).join(', '),
+          String(l.nota || '').split(', ').filter(n => n && !l.cambios.includes(n)).join(', '), // sin repetir "sin papas"
+        ].filter(Boolean).join(' · '),
       };
       if (l.productId != null) { item.id = l.productId; item.productId = l.productId; }
       return item;

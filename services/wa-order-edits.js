@@ -18,9 +18,9 @@
 const MARKERS = [
   ['noWant', '\\b(?:ya\\s+)?no\\s+(?:(?:me|le|les|nos|lo|la|los|las)\\s+)?(?:quiero|queria|quisiera|ocupo|necesito|era|eran|es|son|pedi|va|van|iba|iban|pongas?|pongan|mandes?|manden|traigas?|traigan|agregues?|incluyas?|anotes?)\\b'],
   ['rmVerb', '\\b(?:quita\\w*|quite\\w*|elimina\\w*|borra\\w*|cancela\\w*|retira\\w*)\\b'],
-  ['instead', '\\ben\\s+(?:vez|lugar)\\s+de\\b'],
+  ['instead', '\\ben\\s+(?:vez|lugar)\\s+del?\\b'],
   ['sin', '\\bsin\\b'],
-  ['swapVerb', '\\b(?:cambia\\w*|cambie\\w*)\\b'],
+  ['swapVerb', '\\b(?:cambia\\w*|cambie\\w*|sustitu\\w+|ree?mplaz\\w+|intercambi\\w+)\\b'],
   ['only', '\\b(?:solo|solamente|nada\\s+mas|nadamas|nomas|unicamente|que\\s+sean?|en\\s+total)\\b'],
   ['rather', '\\b(?:sino|si\\s+no(?!\\s+(?:hay|tiene\\w*|queda\\w*|se\\s+puede|puede\\w*|es\\s+molestia))|mas\\s+bien|mejor|prefiero)\\b'],
   ['oops', '\\b(?:me\\s+equivoque|equivocacion|perdon\\w*|disculp\\w*|quise\\s+decir|digo|correccion|corrijo)\\b'],
@@ -41,6 +41,11 @@ const SWAP_TO_RE = /\b(?:por|a|al)\b/;
 // Después del producto: "la coca no", "el triple ya no, …", "los aros tampoco", "las papas quítalas"
 const AFTER_NO_RE = /^\s*,?\s*(?:(?:ya|mejor|siempre)\s+)*(?:no|tampoco)\b(?!\s+(?:se|te|trae\w*|tiene\w*|lleva\w*|incluye\w*|viene\w*|hay|es|son|era|esta\w*|alcanz\w*|importa|pasa|hace|creo|recuerdo))/;
 const AFTER_RM_RE = /^\s*,?\s*(?:mejor\s+)?(?:quital[oa]s?|cancelal[oa]s?|eliminal[oa]s?|borral[oa]s?)\b/;
+// "combo amigos NO QUIERO aros": la negación es del producto que sigue, no del anterior
+const NEXT_NEG_RE = new RegExp('^\\s*,?\\s*(?:(?:ya|mejor|siempre)\\s+)*no\\s+(?:(?:me|le|les|nos)\\s+)?'
+  + '(?:quiero|queria|quisiera|ocupo|necesito|pongas?|pongan|mandes?|manden|traigas?|traigan|agregues?|incluyas?|anotes?)\\b' + FILLER + '$');
+// "NO LE quites los aros": la negación va antes del verbo de quitar
+const KEEP_BEFORE_RE = /\b(?:no|nunca|tampoco)\s+(?:(?:me|le|les|nos|se|lo|la|los|las)\s+)*$/;
 // Antes del producto, cuando se habla de uno que ya está en el pedido: "sin cebolla EN LA premium"
 const REF_BEFORE_RE = /(?:\b(?:en|a|de|para|sobre)\s+(?:la|el|las|los|mi|mis|su|sus)|\b(?:del|al))\s*$/;
 const DEFINITE_BEFORE_RE = /\b(?:la|el|las|los|mi|mis|su|sus)\s*$/;
@@ -51,7 +56,7 @@ const DEFINITE_BEFORE_RE = /\b(?:la|el|las|los|mi|mis|su|sus)\s*$/;
  * @param {{pos:number,end:number}[]} items  menciones ordenadas por posición
  * @param {{pos:number,end:number}[]} skip   tramos que no cuentan como marcas (indicaciones)
  * @returns {{items: object[], flags: object}}
- *   role:  'add' | 'remove' | 'set' | 'bareNo' ("no el combo amigos": depende de si ya lo tiene)
+ *   role:  'add' | 'remove' | 'set' | 'keep' ("no le quites los aros") | 'bareNo' ("no el combo amigos": depende de si ya lo tiene)
  */
 function classify(t, items, skip = []) {
   let work = String(t || '');
@@ -70,7 +75,8 @@ function classify(t, items, skip = []) {
 
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
-    const before = work.slice(Math.min(cursor, it.pos), it.pos);
+    const base = Math.min(cursor, it.pos);
+    const before = work.slice(base, it.pos);
     let last = null;
     MARKER_RE.lastIndex = 0;
     let mk;
@@ -78,7 +84,7 @@ function classify(t, items, skip = []) {
       if (mk[0] === '') { MARKER_RE.lastIndex++; continue; }
       const name = MARKER_NAMES.find(n => mk.groups[n] !== undefined);
       if (last && NEGATIVE.includes(last.name)) flags.dangling = true; // había una negación antes de esta marca
-      last = { name, text: mk[0], endIdx: mk.index + mk[0].length };
+      last = { name, text: mk[0], startIdx: mk.index, endIdx: mk.index + mk[0].length };
       if (['rather', 'oops', 'swapVerb', 'instead'].includes(name)) flags.swap = true;
       if (['noWant', 'rmVerb', 'sin', 'instead', 'bareNo'].includes(name)) flags.negative = true;
       if (name === 'addVerb' && ADDITIVE_RE.test(mk[0])) flags.additive = true;
@@ -91,7 +97,9 @@ function classify(t, items, skip = []) {
     let anaphora = false;
     const via = last ? last.name : null;
 
-    if (last && (last.name === 'noWant' || last.name === 'rmVerb')) {
+    if (last && last.name === 'rmVerb' && near && KEEP_BEFORE_RE.test(before.slice(0, last.startIdx))) {
+      role = 'keep'; sticky = false; // "no le quites los aros": los quiere
+    } else if (last && (last.name === 'noWant' || last.name === 'rmVerb')) {
       if (near) { role = 'remove'; sticky = true; } else sticky = false;
     } else if (last && (last.name === 'instead' || last.name === 'sin')) {
       if (near) role = 'remove';
@@ -121,7 +129,8 @@ function classify(t, items, skip = []) {
     }
 
     const after = work.slice(it.end, items[i + 1] ? items[i + 1].pos : work.length);
-    const an = AFTER_NO_RE.exec(after) || AFTER_RM_RE.exec(after);
+    let an = AFTER_NO_RE.exec(after) || AFTER_RM_RE.exec(after);
+    if (an && items[i + 1] && NEXT_NEG_RE.test(after)) an = null;
     let skipLen = 0;
     if (an) { role = 'remove'; inherited = false; flags.negative = true; skipLen = an[0].length; sticky = false; }
 
@@ -129,12 +138,14 @@ function classify(t, items, skip = []) {
       ...it,
       role,
       via: an ? 'after' : via,
+      viaStart: last ? base + last.startIdx : null, // dónde empieza la marca ("papas EN VEZ DE aros")
       inherited,
       anaphora,
       viaRather: !!(last && last.name === 'rather'),
       refLike: REF_BEFORE_RE.test(before),
       definite: DEFINITE_BEFORE_RE.test(before),
       additive: !!(last && last.name === 'addVerb'),
+      plus: !!(last && last.name === 'addVerb' && ADDITIVE_RE.test(last.text)), // "otro", "también", "agrega…": es uno más
     });
     cursor = it.end + skipLen;
   }
@@ -156,7 +167,7 @@ function classify(t, items, skip = []) {
 
 // ── Indicaciones para la cocina ("sin cebolla") ─────────────────────────
 // Después de "sin": palabras que no son un ingrediente
-const NOTE_STOP = new Set(['azucar', 'problema', 'problemas', 'prisa', 'pena', 'cuidado', 'duda', 'dudas', 'mas', 'envio', 'cambio', 'cobrar',
+const NOTE_STOP = new Set(['azucar', 'problema', 'problemas', 'prisa', 'pena', 'cuidado', 'duda', 'dudas', 'mas', 'envio', 'cambio', 'cambios', 'cobrar',
   'costo', 'falta', 'embargo', 'que', 'eso', 'esa', 'ese', 'esto', 'querer', 'compromiso', 'molestar', 'ofender']);
 const NOT_INGREDIENT = new Set(['un', 'una', 'unos', 'unas', 'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'quiero', 'dame', 'deme', 'ponme',
   'agrega', 'agregame', 'tambien', 'ademas', 'con', 'sin', 'para', 'por', 'porfa', 'porfis', 'favor', 'gracias', 'es', 'seria', 'serian',
@@ -235,4 +246,4 @@ function extractNotes(t, spans = []) {
   return notes.sort((a, b) => a.pos - b.pos);
 }
 
-module.exports = { classify, extractNotes };
+module.exports = { classify, extractNotes, FILLER, SWAP_TO_RE };
