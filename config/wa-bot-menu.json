@@ -182,6 +182,7 @@
         {
           "nombre": "250 g",
           "precio": 130,
+          "salsas": 1,
           "alias": [
             "250",
             "250g",
@@ -196,6 +197,7 @@
         {
           "nombre": "500 g",
           "precio": 250,
+          "salsas": 2,
           "alias": [
             "500",
             "500g",
@@ -209,6 +211,7 @@
         {
           "nombre": "1 kg",
           "precio": 480,
+          "salsas": 4,
           "alias": [
             "1000",
             "1000g",
@@ -676,6 +679,7 @@
       "nombre": "Combo Boneles",
       "tipo": "combo",
       "precio": 215,
+      "salsas": 1,
       "productId": 37,
       "detalle": "1 Premium + 250 g boneles + papas M",
       "alias": [
@@ -730,6 +734,10 @@
     "salsa": {
       "etiqueta": "Salsa",
       "pregunta": "¿Qué salsa? *BBQ dulce*, *BBQ picante* o *Parmesano ranch*",
+      "_extra": "Varias salsas: cada tamaño o producto dice cuántas incluye (\"salsas\") y cada una de más cuesta \"extra\". Sin \"extra\" solo se elige una.",
+      "extra": 10,
+      "extraNota": "en dip de 2 oz",
+      "extraEtiqueta": "Salsa extra (dip 2 oz)",
       "valores": {
         "BBQ dulce": [
           "bbq dulce",

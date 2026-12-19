@@ -325,13 +325,18 @@ function findMatches(menu, text) {
 }
 
 /** Cantidad explícita justo antes de la coincidencia (en el tramo desde la anterior). */
-function quantityBefore(text) {
+function quantityBefore(text, menu = null) {
   const re = /(^|[^a-z0-9.])(\d{1,2}|un|una|uno|unas|unos|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|par)(?=$|[^a-z0-9.])/g;
+  const salsaAfter = menu ? salsaAfterRe(menu) : null;
   let found = null;
   let m;
   while ((m = re.exec(text)) !== null) {
     const after = text.slice(m.index + m[0].length);
     if (UNIT_AFTER.test(after)) continue;
+    // "2 salsas", "2 de bbq dulce", "las dos bbq": cuenta salsas, no el producto que sigue
+    if (salsaAfter && salsaAfter.test(after)) continue;
+    // "cada uno con papas gajo": no es una cantidad
+    if (/(?:^|\s)cada\s*$/.test(text.slice(0, m.index + m[1].length))) continue;
     const tok = m[2];
     const n = /^\d+$/.test(tok) ? Number(tok) : NUMBER_WORDS[tok];
     if (n > 0 && n <= 50) found = n;
@@ -339,9 +344,221 @@ function quantityBefore(text) {
   return found;
 }
 
+// ── Salsas de los boneless ──────────────────────────────────────────────
+// Un renglón puede llevar varias: options.salsa = "BBQ dulce + Parmesano ranch" ("2 BBQ dulce" si se repite).
+// Cada tamaño o producto dice cuántas incluye (`salsas` en el config) y cada una de más cuesta opciones.salsa.extra.
+const BBQ_ANY = 'BBQ'; // dijo "bbq" sin decir cuál: falta preguntarle
+const SALSA_WORD = '(?:salsas?|salsitas?|dips?|deeps?|botes?|botecitos?|aderezos?)';
+const SALSA_QTY = { un: 1, una: 1, uno: 1, otro: 1, otra: 1, dos: 2, tres: 3, cuatro: 4 };
+// "2 de bbq dulce", "dos ranch", "una salsa extra de ranch": la cantidad pegada a la salsa
+const SALSA_COUNT_RE = new RegExp(`(?:^|[^a-z0-9./])(\\d{1,2}|un|una|uno|otro|otra|dos|tres|cuatro)\\s+(${SALSA_WORD}\\s+)?(?:(?:extras?|adicional(?:es)?)\\s+)?(?:de\\s+)?(?:salsa\\s+)?$`);
+const SALSA_BOTH_RE = /\b(?:(?:de\s+)?l[ao]s\s+(?:dos|2)|amb[ao]s)\b/;
+// "cada una con…", "las dos con…": todas las órdenes llevan lo mismo
+const SALSA_EACH_RE = /\bcada\s+(?:un[oa]|orden)\b|\b(?:l[ao]s\s+(?:dos|tres|2|3)|amb[ao]s|tod[ao]s)\s+(?:con|llevan|van\s+con)\b/;
+// "poco picante", "no muy dulce": no es la salsa que pide
+const SALSA_NOISE_RE = /\b(?:poc[oa]|menos|nada(?:\s+de)?|no(?:\s+(?:este|esten|sea|sean|es|son))?(?:\s+(?:muy|tan|mucho))?)\s+(?:picos[oa]s?|picantes?|dulces?|enchilad[oa]s?)\b/g;
+// "con una salsa extra", "2 dips adicionales", "otra salsa": pide salsas de más (falta ver si dice de cuál)
+const SALSA_MAS_RE = new RegExp(`(?:^|[^a-z0-9./])(?:(\\d|un|una|otro|otra|dos|tres|cuatro)\\s+)?(?:${SALSA_WORD}\\s+(?:extras?|adicional(?:es)?|(?:de\\s+)?mas)|extras?\\s+de\\s+${SALSA_WORD})(?=$|[^a-z0-9])|(?:^|[^a-z0-9./])(otr[ao])\\s+${SALSA_WORD}(?=$|[^a-z0-9])`, 'g');
+
+/** Lo que sigue a un número cuando cuenta salsas: "salsas", "de bbq dulce", "ranch". null si el menú no maneja varias. */
+function salsaAfterRe(menu) {
+  const op = menu && menu.opciones && menu.opciones.salsa;
+  if (!op || !(Number(op.extra) > 0)) return null;
+  if (!op._afterRe) {
+    const names = Object.values(op.valores || {}).flat().map(a => escapeRegex(normalize(a))).sort((a, b) => b.length - a.length);
+    op._afterRe = new RegExp(`^\\s*(?:${SALSA_WORD}|(?:de\\s+)?(?:salsa\\s+)?(?:${[...names, 'bbq'].join('|')})(?:es|s)?)(?=$|[^a-z0-9])`);
+  }
+  return op._afterRe;
+}
+
+/** Precio de cada salsa de más. 0: el menú no maneja varias salsas (solo se elige una). */
+function salsaExtra(menu) {
+  const op = menu && menu.opciones && menu.opciones.salsa;
+  const n = op ? Number(op.extra) : 0;
+  return n > 0 ? n : 0;
+}
+
+/** "2 BBQ dulce + Parmesano ranch" → ['BBQ dulce', 'BBQ dulce', 'Parmesano ranch'] */
+function salsaList(value) {
+  const out = [];
+  for (const part of String(value || '').split('+')) {
+    const txt = part.trim();
+    if (!txt) continue;
+    const m = /^(\d{1,2})\s+(.+)$/.exec(txt);
+    for (let i = 0; i < (m ? Number(m[1]) : 1); i++) out.push(m ? m[2] : txt);
+  }
+  return out;
+}
+
+/** Forma única de escribir varias salsas, en el orden en que se dijeron: "2 BBQ dulce + Parmesano ranch". */
+function salsaText(list) {
+  const count = new Map();
+  for (const s of list || []) count.set(s, (count.get(s) || 0) + 1);
+  return [...count].map(([s, n]) => (n > 1 ? `${n} ${s}` : s)).join(' + ');
+}
+
+/** Salsas que incluye cada orden de ese renglón, según su tamaño o su producto. */
+function salsasIncluded(menu, line) {
+  const p = menu.productos.find(x => x.key === line.key);
+  if (!p || !(p.opciones || []).includes('salsa')) return 0;
+  const t = (p.tamanos || []).find(x => x.nombre === line.size);
+  const n = Math.floor(Number((t && t.salsas) || p.salsas || 1));
+  return n >= 1 ? n : 1;
+}
+
+/** Las salsas BBQ del menú ("bbq" a secas puede ser cualquiera de ellas). */
+function bbqFamily(menu) {
+  const op = menu && menu.opciones && menu.opciones.salsa;
+  return ((op && op._valores) || []).map(v => v.valor).filter(v => /^bbq\b/i.test(v));
+}
+
+/**
+ * Salsas dichas en un texto, en el orden en que se dijeron.
+ *   list     ['BBQ dulce', 'Parmesano ranch'], repetidas si dijo cuántas; BBQ_ANY si dijo "bbq" sin decir cuál
+ *   bbq      falta saber cuál BBQ
+ *   each     "cada una con…": lo mismo para todas las órdenes
+ *   counted  cada salsa lleva su número y no se habla de "salsas": pueden ser órdenes ("2 de bbq dulce y 1 de ranch")
+ *   mas      salsas de más que pide sin decir de cuál ("con una salsa extra")
+ * `answer`: contesta la pregunta de la salsa (ahí valen "todas" y "de las tres").
+ */
+function resolveSalsas(menu, zone, answer = false) {
+  const out = { list: [], bbq: false, each: false, counted: false, mas: 0 };
+  const op = menu && menu.opciones && menu.opciones.salsa;
+  if (!op || !op._valores) return out;
+  const text = String(zone || '').replace(SALSA_NOISE_RE, m => ' '.repeat(m.length));
+  const all = [];
+  for (const v of op._valores) {
+    for (const re of v.res) {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        const start = m.index + m[1].length;
+        all.push({ valor: v.valor, start, end: m.index + m[0].length, len: m[2].length });
+        if (re.lastIndex === m.index) re.lastIndex++;
+      }
+    }
+  }
+  // La mención más larga gana ("bbq dulce" le gana a "dulce"), sin traslapes
+  all.sort((x, y) => (y.len - x.len) || (x.start - y.start));
+  const found = [];
+  for (const m of all) if (!found.some(f => m.start < f.end && f.start < m.end)) found.push(m);
+  const fam = bbqFamily(menu);
+  if (fam.length) {
+    const re = /(^|[^a-z0-9])(bbq)(?=$|[^a-z0-9])/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const start = m.index + m[1].length;
+      const end = start + m[2].length;
+      if (!found.some(f => start < f.end && f.start < end)) found.push({ valor: BBQ_ANY, start, end, len: m[2].length });
+    }
+  }
+  found.sort((x, y) => x.start - y.start);
+  for (const f of found) {
+    if (f.valor === BBQ_ANY) continue; // "las dos bbq": el número dice cuáles, no cuántas
+    const m = SALSA_COUNT_RE.exec(text.slice(0, f.start));
+    if (!m) continue;
+    f.count = /^\d/.test(m[1]) ? Number(m[1]) : SALSA_QTY[m[1]];
+    f.byWord = !!m[2];                         // "2 salsas de…": seguro habla de salsas
+    f.masc = m[1] === 'uno' || m[1] === 'otro'; // "uno bbq dulce y otro ranch": habla de los boneless
+  }
+  const allCounted = found.length > 0 && found.every(f => f.count >= 1 && f.valor !== BBQ_ANY);
+  // "2 salsas: bbq dulce y ranch": el número es el total, no cuántas de la primera
+  if (found.length > 1 && found[0].byWord && found.slice(1).every(f => f.count == null)) found[0].count = null;
+  for (const f of found) {
+    // Un número suelto solo cuenta si todas lo llevan ("2 bbq dulce y 1 ranch")
+    const n = f.count >= 1 && (allCounted || f.byWord) ? Math.min(f.count, 9) : 0;
+    if (n) for (let i = 0; i < n; i++) out.list.push(f.valor);
+    else if (!out.list.includes(f.valor)) out.list.push(f.valor);
+  }
+  if (out.list.includes(BBQ_ANY)) {
+    let bbqs = null;
+    if (fam.length === 1) bbqs = fam;                                 // solo hay una BBQ
+    else if (SALSA_BOTH_RE.test(text)) bbqs = fam;                    // "las dos bbq"
+    else if (out.list.some(s => fam.includes(s))) bbqs = [];          // "bbq, la dulce": ya dijo cuál
+    if (bbqs) out.list = [...new Set(out.list.flatMap(s => (s === BBQ_ANY ? bbqs : [s])))];
+    else out.bbq = true;
+  }
+  if (!out.list.length) {
+    // "de todas", "las tres salsas", "una de cada una"
+    const num = { 2: '(?:dos|2)', 3: '(?:tres|3)', 4: '(?:cuatro|4)', 5: '(?:cinco|5)' }[op._valores.length];
+    const strict = new RegExp(`\\btodas\\s+las\\s+salsas\\b|\\bde\\s+cada\\s+salsa\\b${num ? `|\\blas\\s+${num}\\s+salsas\\b` : ''}`);
+    const loose = new RegExp(`\\b(?:de\\s+)?todas\\b|\\bde\\s+cada\\s+una\\b${num ? `|\\b(?:de\\s+)?las\\s+${num}\\b` : ''}`);
+    if (strict.test(text) || (answer && loose.test(text))) out.list = op._valores.map(v => v.valor);
+  }
+  // "con una salsa extra" sin una salsa nombrada enseguida: falta saber de cuál
+  SALSA_MAS_RE.lastIndex = 0;
+  let mas;
+  while ((mas = SALSA_MAS_RE.exec(text)) !== null) {
+    const end = mas.index + mas[0].length;
+    if (found.some(f => f.start >= end && /^\s*(?:de\s+)?(?:la\s+)?(?:salsa\s+)?$/.test(text.slice(end, f.start)))) continue;
+    const tok = mas[1] || mas[2] || '';
+    out.mas += /^\d/.test(tok) ? Number(tok) : (SALSA_QTY[tok] || 1);
+  }
+  out.each = SALSA_EACH_RE.test(text);
+  out.counted = allCounted && !out.bbq && !found.some(f => f.byWord) && out.list.length >= 2
+    && found.some(f => f.count >= 2 || f.masc);
+  return out;
+}
+
+/**
+ * Reparte las salsas dichas entre las órdenes de un renglón (cada orden incluye `k`).
+ * Devuelve [{ qty, salsa }]: un grupo si todas las órdenes llevan lo mismo, varios si van distintas.
+ * null: no alcanza para saber cuál lleva cada orden (3 órdenes y 2 salsas).
+ */
+function splitSalsas(list, qty, k, each = false) {
+  if (!list || !list.length) return null;
+  const n = Math.max(1, Number(qty) || 1);
+  // Una orden, "cada una con…", o lo dicho cabe en lo que incluye una orden: todas llevan lo mismo
+  if (n === 1 || each || list.length <= k) return [{ qty: n, salsa: salsaText(list) }];
+  if (list.length < n) return null;
+  // En orden y parejo: "2 boneles, bbq dulce y ranch" es uno de cada uno
+  const base = Math.floor(list.length / n);
+  let rest = list.length % n;
+  const groups = [];
+  let i = 0;
+  for (let o = 0; o < n; o++) {
+    const take = base + (rest-- > 0 ? 1 : 0);
+    const salsa = salsaText(list.slice(i, i + take));
+    i += take;
+    const same = groups.find(g => g.salsa === salsa);
+    if (same) same.qty++; else groups.push({ qty: 1, salsa });
+  }
+  return groups;
+}
+
+/** Salsas de un renglón ya anotado: cuáles entran en lo incluido y cuáles se cobran aparte (por orden). */
+function salsaInfo(menu, line) {
+  const list = salsaList(line.options && line.options.salsa);
+  if (!list.length) return null;
+  const precio = salsaExtra(menu);
+  const k = precio > 0 ? (salsasIncluded(menu, line) || list.length) : list.length;
+  const extras = list.slice(k);
+  return { list, incluidas: list.slice(0, k), extras, precio, extraTotal: extras.length * precio };
+}
+
+/** Lee las salsas dichas junto al producto y las deja en el renglón (o lo que falta por preguntar). */
+function readLineSalsas(menu, product, line, zone) {
+  const r = resolveSalsas(menu, zone);
+  if (r.mas) line.salsaMas = r.mas; // "con una salsa extra": el bot pregunta de cuál
+  if (!r.list.length) { line.missing.push('salsa'); return; }
+  const k = salsasIncluded(menu, line);
+  // "boneles, 2 de bbq dulce y 1 de ranch": sin decir cuántas órdenes, son 2 de una y 1 de la otra
+  if (r.counted && !line.qtyExplicit && product.tipo === 'boneles' && k === 1) line.qty = r.list.length;
+  if (r.bbq) { line.salsaPend = r.list; line.missing.push('salsa'); return; } // falta saber cuál BBQ
+  const groups = splitSalsas(r.list, line.qty, k, r.each);
+  if (!groups) { line.salsaReparto = r.list; line.missing.push('salsa'); return; } // ¿cuántas de cada una?
+  if (groups.length === 1) line.options.salsa = groups[0].salsa;
+  else line.salsaSplit = groups; // varias órdenes con salsas distintas: el bot las separa en renglones
+}
+
 function resolveOption(menu, optKey, zone) {
   const op = menu.opciones[optKey];
   if (!op) return null;
+  // Varias salsas: "bbq dulce y ranch" → "BBQ dulce + Parmesano ranch"
+  if (optKey === 'salsa' && salsaExtra(menu) > 0) {
+    const r = resolveSalsas(menu, zone);
+    return r.list.length && !r.bbq ? salsaText(r.list) : null;
+  }
   // "mitad gajo y mitad francesas" nombra los dos tipos: se revisa antes que cada uno
   if (optKey === 'papas' && (op.mitadEn || []).length && saysMitad(zone)) return MITAD;
   for (const v of op._valores) {
@@ -379,7 +596,7 @@ function parseOrderText(menu, rawText, context = {}) {
   for (let i = 0; i < matches.length; i++) {
     const m = matches[i];
     const before = text.slice(prevEnd, m.start);
-    const explicitQty = quantityBefore(before);
+    const explicitQty = quantityBefore(before, menu);
     const prev = lines[lines.length - 1];
 
     // "boneles con papas gajo": las papas son la opción del renglón anterior, no un producto nuevo.
@@ -457,6 +674,13 @@ function parseOrderText(menu, rawText, context = {}) {
     prevEnd = m.end;
   }
 
+  // El mismo producto dos veces ("boneles bbq dulce y un kilo de boneles ranch"): lo que va después
+  // del separador y antes del segundo ("un kilo de") es del segundo, no del primero
+  lines.forEach((line, i) => {
+    const next = lines[i + 1];
+    if (next && next.key === line.key && next._zoneStart > line.end) line._zoneEnd = Math.min(line._zoneEnd, next._zoneStart);
+  });
+
   // Resolver tamaños y opciones con el texto de la zona de cada renglón
   for (const line of lines) {
     const product = menu.productos.find(p => p.key === line.key);
@@ -475,6 +699,7 @@ function parseOrderText(menu, rawText, context = {}) {
     // "sin picante", "sin gajo": lo que va después de "sin" no es la opción elegida
     const zoneOpts = zone.replace(/\bsin\s+(?!azucar\b)(?:(?:la|el|las|los|nada\s+de)\s+)?[a-z]+/g, ' ');
     for (const opt of line._opts) {
+      if (opt === 'salsa' && salsaExtra(menu) > 0) { readLineSalsas(menu, product, line, zoneOpts); continue; }
       const val = (line._fixed && line._fixed[opt]) || resolveOption(menu, opt, zoneOpts);
       if (val) line.options[opt] = val;
       else line.missing.push(opt);
@@ -557,11 +782,26 @@ function priceLine(menu, line) {
   } else if (line.size) {
     name = `${p.nombre} ${line.size}`;
   }
+  // Salsas: las que incluye su tamaño y las de más, que se cobran aparte (por orden)
+  const sal = (p.opciones || []).includes('salsa') ? salsaInfo(menu, line) : null;
+  if (sal) unit += sal.extraTotal;
   // Lo que eligió el cliente (salsa, tipo de papas). En las órdenes de papas el tipo ya va en el nombre
-  const opciones = Object.entries(line.options)
-    .filter(([k]) => !((p.key === 'papas' || p.key === 'papas_burger') && k === 'papas'))
-    .map(([k, v]) => ({ key: k, etiqueta: (menu.opciones[k] && menu.opciones[k].etiqueta) || k, valor: v }));
-  const extras = opciones.map(o => `${o.etiqueta}: ${o.valor}`);
+  const opciones = [];
+  const orden = [...(p.opciones || []), ...Object.keys(line.options)].filter((k, i, all) => k in line.options && all.indexOf(k) === i);
+  for (const k of orden) {
+    const v = line.options[k];
+    if ((p.key === 'papas' || p.key === 'papas_burger') && k === 'papas') continue;
+    const op = menu.opciones[k] || {};
+    const etiqueta = op.etiqueta || k;
+    if (k === 'salsa' && sal) {
+      opciones.push({ key: k, etiqueta, valor: salsaText(sal.incluidas) });
+      if (sal.extras.length) opciones.push({ key: 'salsa_extra', etiqueta: op.extraEtiqueta || `${etiqueta} extra`, valor: salsaText(sal.extras), precio: sal.extraTotal });
+      continue;
+    }
+    opciones.push({ key: k, etiqueta, valor: v });
+  }
+  // "Salsa extra (dip 2 oz): Parmesano ranch (+$10)"
+  const extras = opciones.map(o => `${o.etiqueta}: ${o.valor}${o.precio ? ` (+$${o.precio}${line.qty > 1 ? ' c/u' : ''})` : ''}`);
   // Combo con cambios ("papas M en vez de aros"): se suma la diferencia y se describe cómo queda
   let detalle = p.detalle || '';
   let cambios = [];
@@ -664,4 +904,5 @@ function isAvailable(product) {
 module.exports = {
   applyLiveMenu, fixTypos, isAvailable, sizeAvailable, loadMenu, normalize, parseOrderText, priceLine, resolveOption, resolveSize,
   aliasRegex, testAny, listPrice, partName, comboParts, changeText, SIN_PAPAS, MITAD, saysMitad,
+  BBQ_ANY, SALSA_WORD, salsaExtra, salsaList, salsaText, salsasIncluded, bbqFamily, resolveSalsas, splitSalsas, salsaInfo,
 };
