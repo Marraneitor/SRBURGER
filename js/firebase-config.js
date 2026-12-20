@@ -1725,7 +1725,58 @@ class FirebaseManualCustomerManager {
     }
 }
 
+// ==================== NOTIFICACIONES PUSH (Control de envíos como app) ====================
+// Colecciones:
+//   push-config/web          { publicKey }  — llave pública VAPID; la publica el servidor de la Mac
+//   push_subscriptions/{id}  { endpoint, keys, device, createdAt } — un documento por celular
+// El servidor (services/wa-envios-app.js) manda el aviso de cada pedido nuevo a estas suscripciones.
+class FirebasePushManager {
+    constructor() {
+        this.db = db;
+    }
+
+    /** Id estable por suscripción (hash del endpoint). */
+    async _subscriptionId(endpoint) {
+        const bytes = new TextEncoder().encode(String(endpoint || ''));
+        const hash = await crypto.subtle.digest('SHA-256', bytes);
+        return Array.from(new Uint8Array(hash)).slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    async getPublicKey() {
+        const snap = await getDoc(doc(this.db, 'push-config', 'web'));
+        return snap.exists() ? String(snap.data().publicKey || '') : '';
+    }
+
+    /** Llave pública y última señal de vida del servidor de la Mac (heartbeatAt, ISO). */
+    async getServerStatus() {
+        const snap = await getDoc(doc(this.db, 'push-config', 'web'));
+        if (!snap.exists()) return { publicKey: '', heartbeatAt: '' };
+        const d = snap.data();
+        const hb = d.heartbeatAt && typeof d.heartbeatAt.toDate === 'function' ? d.heartbeatAt.toDate().toISOString() : String(d.heartbeatAt || '');
+        return { publicKey: String(d.publicKey || ''), heartbeatAt: hb };
+    }
+
+    async saveSubscription(subscription, device = '') {
+        const json = subscription && typeof subscription.toJSON === 'function' ? subscription.toJSON() : subscription;
+        if (!json || !json.endpoint || !json.keys) throw new Error('Suscripción inválida');
+        const id = await this._subscriptionId(json.endpoint);
+        await setDoc(doc(this.db, 'push_subscriptions', id), {
+            endpoint: json.endpoint,
+            keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
+            device: String(device || '').slice(0, 120),
+            createdAt: serverTimestamp()
+        });
+        return id;
+    }
+
+    async removeSubscription(endpoint) {
+        const id = await this._subscriptionId(endpoint);
+        await deleteDoc(doc(this.db, 'push_subscriptions', id));
+    }
+}
+
 // Exportar instancias globales para uso desde las páginas HTML
+window.firebasePushManager = new FirebasePushManager();
 window.firebaseOrderManager = new FirebaseOrderManager();
 window.firebaseManager = new FirebaseAdminManager();
 window.firebaseClientManager = new FirebaseClientManager();

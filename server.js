@@ -2210,6 +2210,8 @@ app.listen(PORT, '0.0.0.0', () => {
   printAddresses(PORT);
   // Iniciar servicio de WhatsApp al arrancar
   try { getWAService().init(); } catch (e) { console.error('WhatsApp init error:', e.message); }
+  // Control de envíos como app: confirmación por la API de Meta y avisos push de pedidos nuevos
+  try { require('./services/wa-envios-app').startEnviosApp(getWAService()); } catch (e) { console.error('Envíos app init error:', e.message); }
   // Túnel automático del webhook (WA_TUNNEL=cloudflared): avisa a Meta cada vez que cambia la dirección
   try {
     const wa = getWAService();

@@ -7,6 +7,14 @@
     <script src="/js/sr-image-fallback.js?v=2026-12-01a"></script>
     <meta name="robots" content="noindex, nofollow">
     <title>Control de Envíos - SR & SRA BURGER</title>
+    <!-- App instalable (PWA): manifiesto, íconos y color de la barra -->
+    <link rel="manifest" href="/envios.webmanifest">
+    <meta name="theme-color" content="#0B1220">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Envíos">
+    <link rel="apple-touch-icon" href="/img/app/envios-apple-180.png">
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Poppins:wght@700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
@@ -1183,6 +1191,7 @@
     <!-- Firebase Configuration -->
     <script src="js/sr-address.js?v=2026-12-20a"></script>
     <script src="js/sr-wa-tools.js?v=2026-12-19b"></script>
+    <script src="js/sr-envios-app.js?v=2026-12-20b"></script>
     <script type="module" src="js/firebase-config.js"></script>
     
     <script>
@@ -1331,6 +1340,8 @@
             if (newPending.length) {
                 showNotification('¡Ha llegado un nuevo pedido!', 'success');
                 startNewOrderAlert();
+                // App instalada: aviso del sistema si la pantalla está en otra app o bloqueada
+                try { if (window.srEnviosApp) window.srEnviosApp.notifyLocal(newPending); } catch (_) {}
             } else {
                 // Sin nuevos pendientes, pero tal vez ya se confirmaron todos
                 if (!hasAnyUnconfirmedPending(arr)) stopNewOrderAlert();
@@ -2455,6 +2466,7 @@
                             <span class="kds-paybadge ${pay.isPaid ? 'paid' : 'unpaid'}"><i class="fas ${pay.isPaid ? 'fa-circle-check' : 'fa-clock'}"></i>${pay.statusText}</span>
                         </div>
                         ${renderWaShippingStrip(order)}
+                        ${typeof renderConfirmMsgStrip === 'function' ? renderConfirmMsgStrip(order) : ''}
                         ${getPrimaryAction(order)}
                         <div class="kds-quick">${getQuickButtons(order)}</div>
                     </footer>
@@ -3843,7 +3855,10 @@
             }
             const message = encodeURIComponent(msgLines.join('\n'));
             const phone = (order.customer && order.customer.phone ? String(order.customer.phone) : '').replace(/\D/g, '');
-            if (phone) {
+            // Con Firebase, el mensaje lo manda el servidor de WhatsApp por la API de Meta
+            // (services/wa-envios-app.js) sin abrir WhatsApp. Sin Firebase, se abre como antes.
+            const useWaApi = !!(window.firebaseOrderManager && window.srEnviosApp && window.srEnviosApp.isServerReady());
+            if (phone && !useWaApi) {
                 const whatsappUrl = `https://wa.me/${phone}?text=${message}`;
                 window.open(whatsappUrl, '_blank');
             }
@@ -3851,6 +3866,12 @@
             // Actualizar en Firebase o localStorage
             if (window.firebaseOrderManager) {
                 const confirmPayload = { confirmed: true, confirmedAt: new Date().toISOString(), confirmedSent: true };
+                if (useWaApi && (phone || order.waJid)) {
+                    confirmPayload.waConfirmPending = true;
+                    confirmPayload.waConfirmRequestedAt = new Date().toISOString();
+                    confirmPayload.waConfirmError = null;
+                    if (typeof scheduleConfirmMsgCheck === 'function') scheduleConfirmMsgCheck();
+                }
                 // Sin botón "Empezar a preparar": confirmar manda el pedido directo a cocina
                 if (String(order.status || 'pending').toLowerCase() === 'pending') confirmPayload.status = 'preparing';
                 // Optimistic UI
