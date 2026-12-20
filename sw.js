@@ -6,7 +6,7 @@
  * Versiona el cache incrementando CACHE_VERSION al desplegar cambios.
  */
 
-const CACHE_VERSION = 'sr-v41';
+const CACHE_VERSION = 'sr-v42';
 const STATIC_CACHE  = `${CACHE_VERSION}-static`;
 const IMAGE_CACHE   = `${CACHE_VERSION}-images`;
 
@@ -24,6 +24,7 @@ const PRECACHE_URLS = [
   '/js/sr-image-fallback.js',
   '/js/sr-guest-address.js',
   '/js/sr-wa-tools.js',
+  '/js/sr-envios-app.js',
   '/styles/sr-ui.css',
   '/styles/variables.css',
 ];
@@ -118,3 +119,38 @@ async function _networkFirst(request, cacheName) {
     return (await cache.match(request)) || new Response('Sin conexión', { status: 503 });
   }
 }
+
+// ── Avisos push de Control de envíos (los manda services/wa-envios-app.js) ──────
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (_) {
+    data = { body: event.data ? event.data.text() : '' };
+  }
+  const title = data.title || 'Nuevo pedido';
+  event.waitUntil(self.registration.showNotification(title, {
+    body: data.body || 'Toca para verlo',
+    icon: '/img/app/envios-192.png',
+    badge: '/img/app/envios-192.png',
+    tag: data.tag || 'pedido',
+    renotify: true,
+    requireInteraction: true,
+    vibrate: [300, 120, 300, 120, 300],
+    data: { url: data.url || '/controldeenvios.html' },
+  }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || '/controldeenvios.html';
+  const id = (/#pedido-(.+)$/.exec(url) || [])[1] || '';
+  event.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const open = wins.find((w) => new URL(w.url).pathname === '/controldeenvios.html');
+    if (open) {
+      await open.focus();
+      if (id) open.postMessage({ type: 'open-order', id: decodeURIComponent(id) });
+      return;
+    }
+    await self.clients.openWindow(url);
+  })());
+});

@@ -57,3 +57,4 @@ data/wa-auth/
 
 # WhatsApp API oficial: token de Meta (DO NOT COMMIT)
 data/wa-cloud.json
+data/web-push.json

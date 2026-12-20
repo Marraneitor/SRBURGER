@@ -1,0 +1,18 @@
+{
+  "id": "/controldeenvios.html",
+  "name": "Control de envíos · SR & SRA BURGER",
+  "short_name": "Envíos",
+  "description": "Pedidos, cocina y repartos de SR & SRA BURGER",
+  "lang": "es-MX",
+  "start_url": "/controldeenvios.html?app=1",
+  "scope": "/controldeenvios.html",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0B1220",
+  "theme_color": "#0B1220",
+  "icons": [
+    { "src": "/img/app/envios-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/img/app/envios-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/img/app/envios-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
