@@ -22,6 +22,7 @@ const ai = require('./wa-ai');
 const edits = require('./wa-order-edits');
 const store = require('./wa-firestore');
 const { loadLiveMenu } = require('./wa-live-menu');
+const addressText = require('../js/sr-address'); // el mismo que usa Control de envíos
 
 const ROOT = path.join(__dirname, '..');
 const BOT_CONFIG_FILE = path.join(ROOT, 'data', 'wa-order-bot.json');
@@ -3178,7 +3179,7 @@ class OrderBot {
       return true;
     }
     const intent = this._addressIntent(rest, t);
-    if (!intent && this._isClearAddress(t)) { await this._takeAddress(chat, st, rest.slice(0, 300), null); return true; }
+    if (!intent && this._isClearAddress(t)) { await this._takeAddress(chat, st, (addressText.cleanAddressText(rest) || rest).slice(0, 300), null); return true; }
     if (st.earlyLoc) return false; // ya mandó su ubicación: el pedido se cierra con ella
     if (intent && !['cortesia', 'pregunta', 'espera'].includes(intent)) { await this._answerAtAddress(chat, st, intent); return true; }
     return false;
@@ -3329,8 +3330,10 @@ class OrderBot {
     if (!pending && !places && !this._isClearAddress(t)) return false;
     // Lo escrito se queda; si solo había una ubicación sin nombre, la referencia pasa a ser la dirección
     const current = change || !st.address || (st.address === PIN_ADDRESS && !vague) ? '' : st.address;
-    if (current && current.toLowerCase().includes(detail.toLowerCase())) return true; // ya estaba anotado
-    const address = (current ? `${current} · ${detail}` : detail).slice(0, 300);
+    // Se guarda sin "mi dirección es", "ok gracias," ni saltos de línea
+    const clean = addressText.cleanAddressText(addressText.cleanAddressText(text).replace(ADDRESS_NOISE_LEAD_RE, '')).slice(0, 200) || detail;
+    if (current && current.toLowerCase().includes(clean.toLowerCase())) return true; // ya estaba anotado
+    const address = (current ? `${current} · ${clean}` : clean).slice(0, 300);
     if (!(await this._saveOrderAddress(chat, st, address, change ? null : st.coords, '', change))) return false;
     delete st.pinLabel;
     if (change) delete st.addressChange;
@@ -3373,8 +3376,10 @@ class OrderBot {
     if (intent === 'pregunta' && await this._tryAI(chat, st, text)) return;
     if (intent) return this._answerAtAddress(chat, st, intent);
     if (editable && EDIT_HINT_RE.test(t) && !hasDigit && t.length < 40) return toMore();
-    let address = String(text || '').replace(/\s+/g, ' ').trim();
-    const sinCierre = address.replace(ADDRESS_NOISE_LEAD_RE, '').trim(); // "es todo, calle 5 de mayo 123"
+    // Sin "La dirección es:" ni saltos de línea. Las entre calles y referencias se quedan:
+    // Control de envíos las separa para que a Maps solo vaya la calle, el número y la colonia
+    let address = addressText.cleanAddressText(text);
+    const sinCierre = addressText.cleanAddressText(address.replace(ADDRESS_NOISE_LEAD_RE, '')); // "es todo, calle 5 de mayo 123"
     if (sinCierre.length >= 8) address = sinCierre;
     address = address.slice(0, 300);
     if (address.length < 8 || !/[a-zA-ZáéíóúñÁÉÍÓÚÑ]/.test(address)) {

@@ -14,6 +14,9 @@ const firebaseAdmin = require('firebase-admin');
 dotenv.config({ path: nodePath.join(__dirname, '.env') });
 
 const { getInstance: getWAService } = require('./services/whatsapp');
+// Separa la dirección: a Maps solo la calle, el número y la colonia (igual que Control de envíos)
+const addressText = require('./js/sr-address');
+const BUSINESS_CITY = { city: 'Minatitlán', state: 'Veracruz' };
 
 const app = express();
 const DEFAULT_PORT = Number(process.env.PORT) || 3000;
@@ -1658,8 +1661,10 @@ function parseOrderFields(order) {
     // Ruta desde restaurante hasta cliente
     mapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${RESTAURANT_LAT},${RESTAURANT_LNG}&destination=${coords.lat},${coords.lng}&travelmode=driving`;
   } else if (customer.address || customer.direccion) {
-    const addr = encodeURIComponent(customer.address || customer.direccion || '');
-    mapsUrl = `https://www.google.com/maps/search/?api=1&query=${addr}`;
+    // Sin "entre…" ni referencias, que confunden a Maps; con la ciudad si el cliente no la puso
+    const parts = addressText.addressParts(customer);
+    const query = addressText.mapsQuery(parts.address, { ...BUSINESS_CITY, crossStreets: parts.crossStreets });
+    mapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${RESTAURANT_LAT},${RESTAURANT_LNG}&destination=${encodeURIComponent(query)}&travelmode=driving`;
   }
 
   return {
@@ -1743,7 +1748,12 @@ function buildDeliveryMessage(order) {
   lines.push('*DATOS DEL CLIENTE:*');
   if (customer.name || customer.nombre)   lines.push(`👤 ${customer.name || customer.nombre}`);
   if (customer.phone || customer.telefono) lines.push(`📞 ${customer.phone || customer.telefono}`);
-  if (customer.address || customer.direccion) lines.push(`📍 ${customer.address || customer.direccion}`);
+  if (customer.address || customer.direccion) {
+    const parts = addressText.addressParts(customer);
+    lines.push(`📍 ${parts.address}`);
+    if (parts.crossStreets) lines.push(`↔️ ${parts.crossStreets}`);
+    if (parts.references) lines.push(`🏠 ${parts.references}`);
+  }
   if (mapsUrl) {
     lines.push('');
     lines.push(`🗺️ *Ruta Maps:*`);
