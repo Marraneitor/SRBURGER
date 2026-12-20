@@ -18,9 +18,9 @@
  *   - si tampoco, queda guardado y se manda en cuanto el dueño escriba cualquier cosa.
  * Control de envíos sigue funcionando igual en todos los casos.
  *
- * Desde el número del dueño se puede seguir probando el bot como cliente: solo se toman
- * como respuesta del dueño las que contestan a un aviso, o un número suelto ("60",
- * "#123 60") cuando hay pedidos esperando envío y su propio chat no está a medio pedido.
+ * El número del dueño es solo de administrador (Joel, dic-20): el bot nunca le toma pedidos.
+ * Toma como envío la respuesta a un aviso o un número suelto ("60", "#123 60"); a lo demás
+ * le contesta una ayuda corta. Para probar como cliente hay que usar otro número.
  */
 
 const store = require('./wa-firestore');
@@ -34,8 +34,7 @@ const MAX_FEE = 2000; // mismo tope que Control de envíos
 const SENT_KEEP = 300;
 const QUEUE_KEEP_MS = 12 * 60 * 60 * 1000;
 const PENDING_MAX_MS = 6 * 60 * 60 * 1000; // igual que WAITING_EXPIRE_MS del bot
-// Pasos del pedido (cuando el dueño prueba como cliente) en los que un número suelto es parte del pedido
-const OWN_NUMBER_STATES = ['ordering', 'ask_option', 'more', 'ask_cash'];
+const HELP_EVERY_MS = 10 * 60 * 1000; // la ayuda al dueño, a lo más cada 10 min
 
 const fmt = n => `$${Number(n || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 })}`;
 const digits = v => String(v || '').replace(/\D/g, '');
@@ -294,8 +293,8 @@ class OwnerNotices {
   }
 
   /**
-   * Mensaje del número del dueño. true: era para el bot como dueño (ya se contestó).
-   * false: sigue como cualquier cliente (así puede seguir probando el bot).
+   * Mensaje del número del dueño. Siempre true: ese número es solo de administrador
+   * y nunca entra al flujo de pedidos de cliente.
    */
   async handleOwnerMessage(chat, m, text) {
     if (!this.isOwnerChat(chat)) return false;
@@ -315,14 +314,14 @@ class OwnerNotices {
       return true;
     }
 
-    // Su propio chat a medio pedido, en un paso donde un número es parte del pedido (cuántas, con cuánto paga):
-    // está probando como cliente y lo atiende el bot normal
-    const own = (chat.pedidoBot && chat.pedidoBot.state) || 'idle';
-    if (OWN_NUMBER_STATES.includes(own)) return false;
-
+    // El número del dueño es solo de administrador: nunca se le atiende como cliente
+    // (para probar el bot como cliente hay que usar otro número)
     const r = parseFeeReply(text, { strict: true });
-    // Escribió para abrir la conversación ("hola") y ya le llegaron los avisos pendientes: no se le contesta como cliente
-    if (!r) return flushed > 0 && own === 'idle';
+    if (!r) {
+      // "hola" para abrir la ventana de 24 h: si ya salieron avisos guardados, no hace falta contestar
+      if (!flushed) await this._help();
+      return true;
+    }
     const pending = this._pending();
     if (!pending.length) {
       await this._reply('No hay pedidos esperando el costo de envío ahorita 👍');
@@ -349,6 +348,15 @@ class OwnerNotices {
     }
     await this._applyFee(target.pedidoBot.orderId, fee);
     return true;
+  }
+
+  async _help() {
+    const now = Date.now();
+    if (this._helpAt && now - this._helpAt < HELP_EVERY_MS) return;
+    this._helpAt = now;
+    const n = this._pending().length;
+    const espera = n ? `Hay ${n} pedido${n > 1 ? 's' : ''} esperando envío.` : 'Ahorita no hay pedidos esperando envío.';
+    await this._reply(`👋 Este número es el del dueño: aquí le aviso los pedidos y no le tomo pedidos. ${espera}\nPara ponerle el envío, responda al aviso con el número (ej. 60) o escriba #123 60.`);
   }
 
   async _askWhich(pending, why) {

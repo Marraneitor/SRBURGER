@@ -2088,8 +2088,8 @@ class OrderBot {
       try { await this._say(chat, '🔄 Listo, olvidé esta conversación (modo prueba). Escriba algo para empezar como cliente nuevo.'); } catch (_) {}
       return true;
     }
-    // El número del dueño: sus respuestas a los avisos ("60" = costo de envío). Lo demás sigue como cliente
-    if (this.owner.isOwnerChat(chat) && await this.owner.handleOwnerMessage(chat, m, text)) return true;
+    // El número del dueño es solo de administrador: sus respuestas a los avisos ("60" = costo de envío); nunca pide como cliente
+    if (this.owner.isOwnerChat(chat)) return await this.owner.handleOwnerMessage(chat, m, text);
     if (chat.botPaused) return true;
     this._refreshLiveMenu();
 
