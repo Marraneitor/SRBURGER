@@ -220,12 +220,13 @@ class OwnerNotices {
     const pend = this.queue.splice(0);
     let n = 0;
     for (const entry of pend) {
+      n++; // aunque ya no haga falta mandarlo, su "hola" era para recibir avisos: no se le contesta como cliente
       if (Date.now() - (entry.queuedAt || 0) > QUEUE_KEEP_MS) continue;
       if (entry.kind === 'envio') {
         const o = await store.getDoc(`orders/${entry.orderId}`).catch(() => null);
         if (!o || o.waShippingFee != null) continue; // ya se puso desde Control de envíos o ya no está
       }
-      if (await this._deliver(entry)) n++;
+      await this._deliver(entry);
     }
     return n;
   }
