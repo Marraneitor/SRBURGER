@@ -33,6 +33,7 @@ const TITLE_TICKET = '*2.- TICKET DEL CLIENTE*';
 const MAX_FEE = 2000; // mismo tope que Control de envíos
 const SENT_KEEP = 300;
 const QUEUE_KEEP_MS = 12 * 60 * 60 * 1000;
+const PENDING_MAX_MS = 6 * 60 * 60 * 1000; // igual que WAITING_EXPIRE_MS del bot
 // Pasos del pedido (cuando el dueño prueba como cliente) en los que un número suelto es parte del pedido
 const OWN_NUMBER_STATES = ['ordering', 'ask_option', 'more', 'ask_cash'];
 
@@ -272,8 +273,11 @@ class OwnerNotices {
   // ── Respuestas del dueño ────────────────────────────────────────────────
   /** Pedidos esperando que se ponga el envío. */
   _pending() {
+    // Solo los de las últimas 6 h que ya traen orderAt (los de antes de los avisos o abandonados no cuentan)
+    const now = Date.now();
     return Object.values(this.wa._chats || {})
-      .filter(c => c && c.pedidoBot && c.pedidoBot.state === 'awaiting_shipping' && c.pedidoBot.orderId)
+      .filter(c => c && c.pedidoBot && c.pedidoBot.state === 'awaiting_shipping' && c.pedidoBot.orderId
+        && c.pedidoBot.orderAt && now - c.pedidoBot.orderAt < PENDING_MAX_MS)
       .sort((a, b) => (a.pedidoBot.orderAt || 0) - (b.pedidoBot.orderAt || 0));
   }
 
