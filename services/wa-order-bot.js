@@ -23,6 +23,7 @@ const edits = require('./wa-order-edits');
 const store = require('./wa-firestore');
 const { loadLiveMenu } = require('./wa-live-menu');
 const addressText = require('../js/sr-address'); // el mismo que usa Control de envíos
+const { OwnerNotices } = require('./wa-owner-notices');
 
 const ROOT = path.join(__dirname, '..');
 const BOT_CONFIG_FILE = path.join(ROOT, 'data', 'wa-order-bot.json');
@@ -290,6 +291,7 @@ class OrderBot {
     this._liveAt = 0;
     this._reloadMenu();
     this._refreshLiveMenu();
+    this.owner = new OwnerNotices(this); // avisos al WhatsApp del dueño (envío pendiente y ticket)
   }
 
   // ── Config ────────────────────────────────────────────────────────────
@@ -2012,7 +2014,7 @@ class OrderBot {
     const id = this._newId();
     this.botMsgIds.add(id);
     if (this.botMsgIds.size > 500) this.botMsgIds.delete(this.botMsgIds.values().next().value);
-    await sock.sendMessage(chat.jid, content, { messageId: id });
+    const res = await sock.sendMessage(chat.jid, content, { messageId: id });
     this.wa._pushMessage(chat, {
       id,
       ts: Date.now(),
@@ -2022,6 +2024,7 @@ class OrderBot {
       text: content.text || content.caption || '',
       imageUrl: logExtra.imageUrl || null,
     });
+    return (res && res.key && res.key.id) || id; // con la API oficial, el id que pone Meta (sirve para saber a qué aviso contestan)
   }
   _say(chat, text) { return this._send(chat, { text }); }
 
@@ -2085,6 +2088,8 @@ class OrderBot {
       try { await this._say(chat, '🔄 Listo, olvidé esta conversación (modo prueba). Escriba algo para empezar como cliente nuevo.'); } catch (_) {}
       return true;
     }
+    // El número del dueño: sus respuestas a los avisos ("60" = costo de envío). Lo demás sigue como cliente
+    if (this.owner.isOwnerChat(chat) && await this.owner.handleOwnerMessage(chat, m, text)) return true;
     if (chat.botPaused) return true;
     this._refreshLiveMenu();
 
@@ -3410,7 +3415,10 @@ class OrderBot {
     await this._say(chat, `¡Gracias${first ? ', ' + first : ''}! 🙌 ${note ? `${note} ` : ''}En un momento le mando el total con envío 🛵`);
     st.state = 'awaiting_shipping';
     st.orderId = orderId;
+    st.orderAt = Date.now();
     st.lastReminderAt = Date.now();
+    // Aviso al WhatsApp del dueño: "1.- COSTO DE ENVIO PENDIENTE" (contesta el número y sale el total)
+    if (orderId && this._lastOrder && this._lastOrder.id === orderId) await this.owner.notifyShipping(chat, st, orderId, this._lastOrder.order);
     if (!orderId) {
       // Sin Firebase: que lo atienda una persona
       st.humanUntil = Date.now() + 3 * HOUR;
@@ -3559,6 +3567,8 @@ class OrderBot {
     if (st.clienteId) order.clienteId = st.clienteId;
     const id = await store.addDoc('orders', order);
     console.log(`[WA bot] Pedido ${order.orderNumber} creado (${id}) para ${phone10}`);
+    st.orderNumber = order.orderNumber;
+    this._lastOrder = { id, order };
     return id;
   }
 
@@ -3671,6 +3681,8 @@ class OrderBot {
     const web = this.menu.web || 'https://srsburger.com';
     await this._say(chat, `⭐ La próxima vez, si pide por nuestra página gana puntos que se canjean por descuentos: ${web}`);
     st.state = 'done';
+    // Aviso al WhatsApp del dueño: "2.- TICKET DEL CLIENTE" con la ubicación y la forma de pago
+    await this.owner.notifyTicket(chat, st);
   }
 
   /** Tras mandar el total con envío: "¿confirmamos su pedido?" */

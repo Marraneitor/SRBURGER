@@ -256,6 +256,8 @@ class CloudTransport {
         const err = (st.errors || [])[0] || {};
         console.warn(`[WA cloud] Mensaje a ${st.recipient_id} falló: ${err.code || ''} ${err.title || err.message || ''}`);
         this.lastError = { at: Date.now(), message: `${err.code || ''} ${err.title || err.message || 'envío fallido'}`.trim() };
+        // El bot de pedidos lo usa para reintentar sus avisos al dueño (ej. 131047: ventana de 24 h cerrada)
+        try { this.wa.emit('wa-status', { id: st.id, status: st.status, code: err.code || null, recipient: st.recipient_id }); } catch (_) {}
       }
     }
 
@@ -358,6 +360,7 @@ class CloudTransport {
       pushName,
       message,
       _cloudMediaId: media,
+      _cloudContextId: msg.context?.id || null, // si contestó citando un mensaje (deslizar → Responder)
     };
   }
 
