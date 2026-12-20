@@ -35,6 +35,7 @@ const HOUR = 60 * MIN;
 const FAST_POLL_MS = 6 * SEC;      // de 3 PM a medianoche (hora de México)
 const SLOW_POLL_MS = 90 * SEC;     // el resto del día
 const NEW_ORDER_MAX_AGE_MS = 45 * MIN;
+const HEARTBEAT_MS = 5 * MIN;
 const CONFIRM_MAX_AGE_MS = 24 * HOUR;
 const REQUEST_MAX_AGE_MS = 10 * MIN;   // confirmación vieja (servidor apagado): no mandarla tarde
 
@@ -227,7 +228,7 @@ class EnviosAppService {
     this._watchDeliveryFailures();
     try {
       this.keys = loadOrCreateVapidKeys();
-      store.mergeDoc('push-config/web', { publicKey: this.keys.publicKey, updatedAt: new Date() })
+      store.mergeDoc('push-config/web', { publicKey: this.keys.publicKey, updatedAt: new Date(), heartbeatAt: new Date() })
         .catch(e => console.warn('[Envíos app] No se pudo publicar la llave de notificaciones:', e.message));
     } catch (e) {
       console.warn('[Envíos app] Notificaciones desactivadas:', e.message);
@@ -246,6 +247,11 @@ class EnviosAppService {
     if (this._busy) return;
     this._busy = true;
     try {
+      // Latido: la página solo usa la API para confirmar si el servidor dio señal hace poco
+      if (Date.now() - (this._lastBeat || 0) > HEARTBEAT_MS && this.wa && this.wa.connected) {
+        this._lastBeat = Date.now();
+        await store.mergeDoc('push-config/web', { heartbeatAt: new Date() }).catch(() => {});
+      }
       await this._processConfirmations();
       if (this.keys) await this._notifyNewOrders();
     } finally {

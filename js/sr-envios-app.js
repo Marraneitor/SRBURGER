@@ -172,6 +172,20 @@
     }
   }
 
+  // ── ¿El servidor de la Mac está vivo? (latido en push-config/web cada 5 min) ──
+  const SERVER_FRESH_MS = 12 * 60 * 1000;
+  let serverReady = false;
+  async function refreshServerStatus() {
+    try {
+      const mgr = await waitForPushManager();
+      if (!mgr || typeof mgr.getServerStatus !== 'function') { serverReady = false; return; }
+      const st = await mgr.getServerStatus();
+      serverReady = !!(st.publicKey && st.heartbeatAt && Date.now() - toMs(st.heartbeatAt) < SERVER_FRESH_MS);
+    } catch (_) {
+      serverReady = false;
+    }
+  }
+
   // ── Abrir un pedido desde la notificación (#pedido-<id>) ─────────────────
   function openOrderFromHash() {
     const m = /^#pedido-(.+)$/.exec(location.hash || '');
@@ -396,7 +410,7 @@
           <section class="kds-app-item"><h3><i class="fas fa-mobile-screen-button"></i>Instalar en el celular</h3>${installBlock()}</section>
           <section class="kds-app-item"><h3><i class="fas fa-bell"></i>Avisos de pedidos nuevos</h3>${pushBlock()}</section>
           <section class="kds-app-item"><h3><i class="fab fa-whatsapp"></i>Confirmar sin abrir WhatsApp</h3>
-            <p>Al tocar <b>Confirmar pedido</b>, el mensaje al cliente sale solo desde el número del negocio. Si en 1 minuto no sale (Mac apagada o el cliente no ha escrito en 24 h), la tarjeta te ofrece mandarlo desde WhatsApp.</p>
+            <p>Al tocar <b>Confirmar pedido</b>, el mensaje al cliente sale solo desde el número del negocio. Si la Mac del bot está apagada, se abre WhatsApp como antes. Si no sale (por ejemplo, el cliente no ha escrito en 24 h), la tarjeta te ofrece mandarlo desde WhatsApp.</p>
           </section>
         </div>
       </div>`;
@@ -407,12 +421,14 @@
     injectStyles();
     injectButton();
     registerSW().then(() => readPushState()).then(refreshAppUi).catch(() => {});
+    refreshServerStatus();
+    setInterval(refreshServerStatus, 2 * 60 * 1000);
     openOrderFromHash();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 
-  window.srEnviosApp = { notifyLocal, enablePush, installApp, openAppSheet };
+  window.srEnviosApp = { notifyLocal, enablePush, installApp, openAppSheet, isServerReady: () => serverReady };
   window.renderConfirmMsgStrip = renderConfirmMsgStrip;
   window.scheduleConfirmMsgCheck = scheduleConfirmMsgCheck;
   window.openConfirmWhatsApp = openConfirmWhatsApp;

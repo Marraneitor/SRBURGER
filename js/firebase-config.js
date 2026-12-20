@@ -1747,6 +1747,15 @@ class FirebasePushManager {
         return snap.exists() ? String(snap.data().publicKey || '') : '';
     }
 
+    /** Llave pública y última señal de vida del servidor de la Mac (heartbeatAt, ISO). */
+    async getServerStatus() {
+        const snap = await getDoc(doc(this.db, 'push-config', 'web'));
+        if (!snap.exists()) return { publicKey: '', heartbeatAt: '' };
+        const d = snap.data();
+        const hb = d.heartbeatAt && typeof d.heartbeatAt.toDate === 'function' ? d.heartbeatAt.toDate().toISOString() : String(d.heartbeatAt || '');
+        return { publicKey: String(d.publicKey || ''), heartbeatAt: hb };
+    }
+
     async saveSubscription(subscription, device = '') {
         const json = subscription && typeof subscription.toJSON === 'function' ? subscription.toJSON() : subscription;
         if (!json || !json.endpoint || !json.keys) throw new Error('Suscripción inválida');
