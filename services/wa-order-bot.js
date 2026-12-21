@@ -81,7 +81,8 @@ function isOpenNow(date = new Date()) {
 }
 
 /** Cuándo se abre la próxima vez, en palabras: "hoy a las 6 PM", "mañana a las 4 PM", "el martes a las 6 PM". */
-function nextOpeningText(date = new Date()) {
+/** `skipToday`: el dueño cerró por hoy, así que hoy ya no cuenta aunque todavía no fuera la hora de abrir. */
+function nextOpeningText(date = new Date(), skipToday = false) {
   const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Mexico_City', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
   const get = t => (parts.find(p => p.type === t) || {}).value;
   const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday'));
@@ -91,11 +92,25 @@ function nextOpeningText(date = new Date()) {
   for (let i = 0; i < 8; i++) {
     const d = (day + i) % 7;
     const sch = SCHEDULE[d];
-    if (!sch || (i === 0 && min >= sch[0])) continue;
+    if (!sch || (i === 0 && (skipToday || min >= sch[0]))) continue;
     const when = i === 0 ? 'hoy' : i === 1 ? 'mañana' : `el ${names[d]}`;
     return `${when} a las ${hourText(sch[0])}`;
   }
   return '';
+}
+
+/** Momento (ms) de la próxima apertura sin contar hoy: hasta ahí dura el "cerrar" del dueño. */
+function nextOpeningAfterToday(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Mexico_City', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+  const get = t => (parts.find(p => p.type === t) || {}).value;
+  const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday'));
+  const min = Number(get('hour')) * 60 + Number(get('minute'));
+  const startOfMinute = date.getTime() - (date.getTime() % 60000);
+  for (let i = 1; i < 8; i++) {
+    const sch = SCHEDULE[(day + i) % 7];
+    if (sch) return startOfMinute + (i * 1440 + sch[0] - min) * 60000;
+  }
+  return startOfMinute + 24 * 60 * 60000;
 }
 
 // Papas mitad gajo y mitad francesas: dónde sí se puede (ver opciones.papas.mitadEn)
@@ -2312,27 +2327,45 @@ class OrderBot {
   _touch(st) { st.updatedAt = Date.now(); this.wa._scheduleChatsSave(); return true; }
 
   /** ¿Está cerrado ahora? Con `respetarHorario: false` en la config el bot atiende a cualquier hora. */
-  _closedNow() { return this._config.respetarHorario !== false && !isOpenNow(); }
+  _closedNow() { return this._manualClosed() || (this._config.respetarHorario !== false && !isOpenNow()); }
+
+  /** El dueño mandó "cerrar" desde su número: cerrado hasta la próxima apertura (sin contar hoy). */
+  _manualClosed() {
+    const until = Date.parse(this._config.cerradoHasta || '');
+    return Number.isFinite(until) && Date.now() < until;
+  }
+  /** true: cerrar por hoy; false: volver al horario normal. Se guarda en data/wa-order-bot.json (aguanta reinicios). */
+  setClosedToday(closed) {
+    if (closed) this._config.cerradoHasta = new Date(nextOpeningAfterToday()).toISOString();
+    else delete this._config.cerradoHasta;
+    try {
+      fs.mkdirSync(path.dirname(BOT_CONFIG_FILE), { recursive: true });
+      fs.writeFileSync(BOT_CONFIG_FILE, JSON.stringify(this._config, null, 2));
+    } catch (e) { console.error('[WA bot] No se pudo guardar config:', e.message); }
+    return nextOpeningText(new Date(), closed);
+  }
 
   /**
    * Fuera de horario: aviso con el horario y el menú (máximo cada 30 min por chat) y, entre medio,
    * un recordatorio corto (máximo cada 2 min). `keepState`: no olvida la conversación (pedido ya terminado).
    */
   async _sayClosed(chat, st, now, keepState = false) {
-    const abre = nextOpeningText();
+    const manual = this._manualClosed();
+    const abre = nextOpeningText(new Date(), manual);
     try {
       if (!st.closedNoticeAt || now - st.closedNoticeAt > CLOSED_MENU_MS) {
         if (!keepState && !['idle', 'ask_name'].includes(st.state)) this._reset(st); // un carrito a medias no se queda abierto
         st.closedNoticeAt = now;
         st.closedReminderAt = now;
         this.wa._scheduleChatsSave();
-        await this._say(chat, `¡Hola! 😊 Por ahora estamos cerrados${abre ? ` y abrimos ${abre}` : ''}.\nNuestro horario: ${SCHEDULE_TEXT}.\n\nLe comparto el menú para que lo vaya viendo 🍔`);
+        const intro = manual ? `¡Hola! 😊 Por hoy ya no tenemos servicio 🙏${abre ? ` Abrimos ${abre}.` : ''}` : `¡Hola! 😊 Por ahora estamos cerrados${abre ? ` y abrimos ${abre}` : ''}.`;
+        await this._say(chat, `${intro}\nNuestro horario: ${SCHEDULE_TEXT}.\n\nLe comparto el menú para que lo vaya viendo 🍔`);
         await this._sendMenu(chat);
         await this._say(chat, `Para pedir, escríbanos ${abre || 'en nuestro horario'} y con gusto tomamos su pedido 🙌`);
       } else if (!st.closedReminderAt || now - st.closedReminderAt > CLOSED_REMINDER_MS) {
         st.closedReminderAt = now;
         this.wa._scheduleChatsSave();
-        await this._say(chat, `Por ahora estamos cerrados y no podemos tomar pedidos 🙏 Abrimos ${abre || 'en nuestro horario'}. Arriba le dejé el menú.`);
+        await this._say(chat, `${manual ? 'Por hoy ya no tenemos servicio' : 'Por ahora estamos cerrados'} y no podemos tomar pedidos 🙏 Abrimos ${abre || 'en nuestro horario'}. Arriba le dejé el menú.`);
       }
     } catch (e) { console.error('[WA bot] Aviso de cerrado:', e.message); }
   }

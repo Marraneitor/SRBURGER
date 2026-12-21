@@ -34,6 +34,9 @@ const MAX_FEE = 2000; // mismo tope que Control de envíos
 const SENT_KEEP = 300;
 const QUEUE_KEEP_MS = 12 * 60 * 60 * 1000;
 const PENDING_MAX_MS = 6 * 60 * 60 * 1000; // igual que WAITING_EXPIRE_MS del bot
+// Comandos del dueño (texto ya sin acentos ni signos)
+const CLOSE_CMD_RE = /^(?:ya )?(?:cerrar|cerramos|cerrado|cierra|cierre|cerrar hoy|cerramos por hoy|cerrado por hoy|cerrar por hoy|no hay servicio(?: hoy)?)$/;
+const OPEN_CMD_RE = /^(?:ya )?(?:abrir|abrimos|abierto|abre|abrir hoy|abrimos hoy)$/;
 const HELP_EVERY_MS = 10 * 60 * 1000; // la ayuda al dueño, a lo más cada 10 min
 
 const fmt = n => `$${Number(n || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 })}`;
@@ -316,6 +319,21 @@ class OwnerNotices {
 
     // El número del dueño es solo de administrador: nunca se le atiende como cliente
     // (para probar el bot como cliente hay que usar otro número)
+    // "cerrar" / "abrir": cerrar el bot por hoy (sin servicio hasta la próxima apertura) o volver al horario normal
+    const cmd = fold(text).replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (CLOSE_CMD_RE.test(cmd)) {
+      const abre = this.bot.setClosedToday(true);
+      await this._reply(`🔒 Listo, cerrado por hoy. A quien escriba le digo que hoy ya no hay servicio${abre ? ` y que abrimos ${abre}` : ''}. Los pedidos que ya estaban en curso siguen normal.\nPara abrir antes, escriba *abrir*.`);
+      return true;
+    }
+    if (OPEN_CMD_RE.test(cmd)) {
+      this.bot.setClosedToday(false);
+      await this._reply(this.bot._closedNow()
+        ? '🔓 Listo, quité el cierre. Ahorita está fuera de horario, así que abre a su hora normal.'
+        : '🔓 Listo, abierto otra vez: ya tomo pedidos.');
+      return true;
+    }
+
     const r = parseFeeReply(text, { strict: true });
     if (!r) {
       // "hola" para abrir la ventana de 24 h: si ya salieron avisos guardados, no hace falta contestar
@@ -356,7 +374,7 @@ class OwnerNotices {
     this._helpAt = now;
     const n = this._pending().length;
     const espera = n ? `Hay ${n} pedido${n > 1 ? 's' : ''} esperando envío.` : 'Ahorita no hay pedidos esperando envío.';
-    await this._reply(`👋 Este número es el del dueño: aquí le aviso los pedidos y no le tomo pedidos. ${espera}\nPara ponerle el envío, responda al aviso con el número (ej. 60) o escriba #123 60.`);
+    await this._reply(`👋 Este número es el del dueño: aquí le aviso los pedidos y no le tomo pedidos. ${espera}\nPara ponerle el envío, responda al aviso con el número (ej. 60) o escriba #123 60.\nPara cerrar por hoy escriba *cerrar* (y *abrir* para volver).`);
   }
 
   async _askWhich(pending, why) {
