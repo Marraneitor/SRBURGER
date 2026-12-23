@@ -64,8 +64,8 @@ const TRANSFER_AGAIN_RE = /\b(repit\w*|reenvi\w*|otra vez|de nuevo|no (?:me )?(?
 // Estados con el pedido ya en Control de envíos: no se olvidan al pasar el chat a una persona
 const AFTER_ORDER_STATES = ['confirm_order', 'ask_payment', 'ask_cash', 'await_receipt'];
 const ORDER_PLACED_STATES = ['awaiting_shipping', ...AFTER_ORDER_STATES, 'done']; // el pedido ya está en Control de envíos
-const CLOSED_MENU_MS = 30 * MIN;      // cerrado: aviso de horario + menú, máximo cada 30 min por chat
-const CLOSED_REMINDER_MS = 2 * MIN;   // cerrado: entre medio, recordatorio corto máximo cada 2 min
+const CLOSED_MENU_MS = 8 * 60 * MIN;  // cerrado: aviso de horario + menú, máximo una vez cada 8 h por chat (Joel dic-23: nada de repetidos)
+const CLOSED_REMINDER_MS = 30 * MIN; // cerrado: entre medio, recordatorio corto máximo cada 30 min
 
 // Horario (igual que js/sr-horario.js). 0 = domingo. [abre, cierra] en minutos.
 const CLOSE_MIN = 21 * 60 + 50;
