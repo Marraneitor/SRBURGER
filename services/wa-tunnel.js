@@ -20,9 +20,9 @@ const fs = require('fs');
 
 const WEBHOOK_PATH = '/api/whatsapp/cloud/webhook';
 const HEALTH_PATH = '/api/whatsapp/cloud/config';
-const URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
+const URL_RE = /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/i; // api.trycloudflare.com sale en errores, no es dirección
 const CHECK_EVERY_MS = 2 * 60 * 1000;
-const MAX_FAILED_CHECKS = 3;
+const MAX_FAILED_CHECKS = 6; // ~12 min: la Mac puede tardar en ver por DNS una dirección que Meta ya usa
 const READY_WAIT_MS = 10 * 60 * 1000;     // cuánto se espera a que una dirección nueva funcione
 const RATE_LIMIT_WAIT_MS = 15 * 60 * 1000; // tras un 429 de Cloudflare
 
