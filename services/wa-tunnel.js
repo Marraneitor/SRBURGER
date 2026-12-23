@@ -23,6 +23,8 @@ const HEALTH_PATH = '/api/whatsapp/cloud/config';
 const URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
 const CHECK_EVERY_MS = 2 * 60 * 1000;
 const MAX_FAILED_CHECKS = 3;
+const READY_WAIT_MS = 10 * 60 * 1000;     // cuánto se espera a que una dirección nueva funcione
+const RATE_LIMIT_WAIT_MS = 15 * 60 * 1000; // tras un 429 de Cloudflare
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -60,6 +62,7 @@ class WebhookTunnel {
     this.restarts = 0;
     this.failedChecks = 0;
     this.generation = 0;
+    this.rateLimited = false;
   }
 
   status() {
@@ -86,8 +89,14 @@ class WebhookTunnel {
     this.child = child;
 
     const onData = (buf) => {
+      const text = String(buf);
+      // Errores de cloudflared al registro (antes no se guardaban). 429 = Cloudflare niega túneles nuevos por un rato
+      for (const line of text.split('\n')) {
+        if (/\bERR\b|failed|error/i.test(line)) console.warn(`⚠️ [Túnel] cloudflared: ${line.trim().slice(0, 200)}`);
+      }
+      if (/status 429|too many requests/i.test(text)) this.rateLimited = true;
       if (this.publicUrl || gen !== this.generation) return;
-      const m = String(buf).match(URL_RE);
+      const m = text.match(URL_RE);
       if (m) {
         this.publicUrl = m[0];
         this._announce(gen).catch((e) => console.error('❌ [Túnel]', e.message));
@@ -115,13 +124,30 @@ class WebhookTunnel {
   async _announce(gen) {
     const url = this.publicUrl;
     console.log(`🌐 [Túnel] Dirección pública: ${url}`);
+    // Las direcciones nuevas a veces tardan varios minutos en funcionar (dic-23: más de 90 s y se descartaban
+    // de más). Se espera hasta 10 min; desde los 2 min se prueba registrarla en Meta de todos modos, porque
+    // la Mac puede tardar más que Meta en ver la dirección nueva (caché de DNS).
     let ready = false;
-    for (let i = 0; i < 30 && gen === this.generation && !this.stopped; i++) {
+    const started = Date.now();
+    let lastTry = 0;
+    while (gen === this.generation && !this.stopped && Date.now() - started < READY_WAIT_MS) {
       if (await responds(url)) { ready = true; break; }
-      await sleep(3000);
+      const waited = Date.now() - started;
+      if (waited > 2 * 60 * 1000 && Date.now() - lastTry > 60 * 1000) {
+        lastTry = Date.now();
+        try {
+          const r = await this.onUrl(url + WEBHOOK_PATH);
+          console.log(`🌐 [Túnel] Meta aceptó la dirección (desde aquí aún no respondía, ${Math.round(waited / 1000)} s).`);
+          if (r && r.registrado === false) console.log('ℹ️ [Túnel] Listo. Falta el alta del número para avisarle a Meta.');
+          this.restarts = 0;
+          this._watch(gen);
+          return;
+        } catch (_) { /* todavía no: se sigue esperando */ }
+      }
+      await sleep(5000);
     }
     if (gen !== this.generation || this.stopped) return;
-    if (!ready) return this.restart('la dirección no respondió');
+    if (!ready) return this.restart('la dirección no respondió en 10 min');
 
     for (let i = 0; i < 5 && gen === this.generation && !this.stopped; i++) {
       try {
@@ -162,7 +188,13 @@ class WebhookTunnel {
   _retryLater() {
     if (this.stopped) return;
     this.restarts += 1;
-    const wait = Math.min(5000 * this.restarts, 60000);
+    let wait = Math.min(5000 * this.restarts, 60000);
+    if (this.rateLimited) {
+      // Cloudflare negó el túnel por demasiadas solicitudes: insistir cada minuto alarga el bloqueo
+      this.rateLimited = false;
+      wait = RATE_LIMIT_WAIT_MS;
+      console.warn('⚠️ [Túnel] Cloudflare pidió esperar (429). Se vuelve a intentar en 15 min.');
+    }
     setTimeout(() => this.start(), wait);
   }
 
