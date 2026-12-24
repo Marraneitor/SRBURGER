@@ -2349,6 +2349,7 @@ class OrderBot {
   }
   /** true: cerrar por hoy; false: volver al horario normal. Se guarda en data/wa-order-bot.json (aguanta reinicios). */
   setClosedToday(closed) {
+    delete this._config.mensajeCerrado; // un mensaje especial (p. ej. Navidad) solo vale para el cierre en que se puso
     if (closed) this._config.cerradoHasta = new Date(nextOpeningAfterToday()).toISOString();
     else delete this._config.cerradoHasta;
     try {
@@ -2373,14 +2374,17 @@ class OrderBot {
         st.closedNoticeAt = now;
         st.closedReminderAt = now;
         this.wa._scheduleChatsSave();
-        const intro = sinServicioHoy ? `¡Hola! 😊 Por hoy ya no tenemos servicio 🙏${abre ? ` Abrimos ${abre}.` : ''}` : `¡Hola! 😊 Por ahora estamos cerrados${abre ? ` y abrimos ${abre}` : ''}.`;
+        const especial = sinServicioHoy && String(this._config.mensajeCerrado || '').trim(); // texto propio del dueño, p. ej. Navidad
+        const intro = especial ? especial : sinServicioHoy ? `¡Hola! 😊 Por hoy ya no tenemos servicio 🙏${abre ? ` Abrimos ${abre}.` : ''}` : `¡Hola! 😊 Por ahora estamos cerrados${abre ? ` y abrimos ${abre}` : ''}.`;
         await this._say(chat, `${intro}\nNuestro horario: ${SCHEDULE_TEXT}.\n\nLe comparto el menú para que lo vaya viendo 🍔`);
         await this._sendMenu(chat);
         await this._say(chat, `Para pedir, escríbanos ${abre || 'en nuestro horario'} y con gusto tomamos su pedido 🙌`);
       } else if (!st.closedReminderAt || now - st.closedReminderAt > CLOSED_REMINDER_MS) {
         st.closedReminderAt = now;
         this.wa._scheduleChatsSave();
-        await this._say(chat, `${sinServicioHoy ? 'Por hoy ya no tenemos servicio' : 'Por ahora estamos cerrados'} y no podemos tomar pedidos 🙏 Abrimos ${abre || 'en nuestro horario'}. Arriba le dejé el menú.`);
+        const especial = sinServicioHoy && String(this._config.mensajeCerrado || '').trim();
+        if (especial) await this._say(chat, especial);
+        else await this._say(chat, `${sinServicioHoy ? 'Por hoy ya no tenemos servicio' : 'Por ahora estamos cerrados'} y no podemos tomar pedidos 🙏 Abrimos ${abre || 'en nuestro horario'}. Arriba le dejé el menú.`);
       }
     } catch (e) { console.error('[WA bot] Aviso de cerrado:', e.message); }
   }
