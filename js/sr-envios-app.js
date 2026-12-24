@@ -148,7 +148,7 @@
       if (!('Notification' in window) || Notification.permission !== 'granted') { notify('Primero activa los avisos.', 'error'); return; }
       const reg = swReg || (await navigator.serviceWorker.getRegistration('/'));
       if (!reg) throw new Error('sin service worker');
-      await reg.showNotification('Prueba de aviso 🍔', { body: 'Así te llegarán los pedidos nuevos.', icon: '/img/app/envios-192.png', badge: '/img/app/envios-192.png', tag: 'prueba' });
+      await reg.showNotification('Nuevo pedido (prueba)', { body: 'Ha llegado un pedido · Así te avisará', icon: '/img/app/envios-192.png', badge: '/img/app/envios-192.png', tag: 'prueba' });
     } catch (e) {
       notify('No se pudo mostrar el aviso de prueba.', 'error');
     }
@@ -163,7 +163,7 @@
       const num = String(o.orderNumber || '').split('-').pop();
       const name = (o.customer && o.customer.name) || '';
       reg.showNotification('Nuevo pedido', {
-        body: [num ? '#' + num : '', name, Number(o.total) > 0 ? '$' + Number(o.total).toLocaleString('es-MX') : ''].filter(Boolean).join(' · ') || 'Toca para verlo',
+        body: ['Ha llegado un pedido', name, Number(o.total) > 0 ? '$' + Number(o.total).toLocaleString('es-MX') : '', num ? '#' + num : ''].filter(Boolean).join(' · '),
         icon: '/img/app/envios-192.png',
         badge: '/img/app/envios-192.png',
         tag: `pedido-${o.id}`,
@@ -173,28 +173,19 @@
   }
 
   /**
-   * La Mac repite el aviso hasta que el pedido tiene pushAckAt. Se marca al ver el pedido en
-   * la app instalada en un celular; una pantalla fija de cocina o PC no apaga los avisos.
+   * La Mac repite el aviso hasta que el pedido tiene pushAckAt. Lo escribe sw.js al tocar la
+   * notificación; aquí se repite por si el iPhone abre la app sin avisarle al service worker.
+   * Tener la app abierta no lo apaga: silenciaría a los demás celulares sin que nadie lo vea.
    */
-  const isPhoneApp = () => isStandalone() && (isIOS() || /android/i.test(navigator.userAgent));
-  const acked = new Set();
-  async function ackVisibleOrders() {
-    if (document.hidden || !isPhoneApp() || !window.firebaseOrderManager) return;
-    const list = (typeof orders !== 'undefined' ? orders : [])
-      .filter((o) => String(o.status || '').toLowerCase() === 'pending' && !o.confirmed && !o.pushAckAt && !acked.has(o.id));
-    for (const o of list) {
-      acked.add(o.id);
-      try {
-        await window.firebaseOrderManager.updateOrder(o.id, { pushAckAt: new Date().toISOString() });
-      } catch (_) {
-        acked.delete(o.id); // se reintenta en la siguiente vuelta
-      }
+  async function ackOrder(id) {
+    const order = findOrder(id);
+    if (!order || order.pushAckAt || !window.firebaseOrderManager) return;
+    try {
+      await window.firebaseOrderManager.updateOrder(id, { pushAckAt: new Date().toISOString() });
+    } catch (e) {
+      console.warn('[App] No se pudo detener el aviso:', e.message);
     }
-    if (!list.length || !swReg) return;
-    const shown = await swReg.getNotifications().catch(() => []);
-    shown.filter((n) => n.data && list.some((o) => o.id === n.data.orderId)).forEach((n) => n.close());
   }
-  document.addEventListener('visibilitychange', ackVisibleOrders);
 
   // ── ¿El servidor de la Mac está vivo? (latido en push-config/web cada 5 min) ──
   const SERVER_FRESH_MS = 12 * 60 * 1000;
@@ -219,6 +210,7 @@
     const attempt = () => {
       if (findOrder(id) && typeof openOrderDetails === 'function') {
         openOrderDetails(id);
+        ackOrder(id);
         history.replaceState(null, '', location.pathname + location.search);
       } else if (tries++ < 40) {
         setTimeout(attempt, 250);
@@ -402,7 +394,7 @@
     const testBtn = '<button type="button" class="ghost" data-act="push-test"><i class="fas fa-bell"></i>Probar aviso</button>';
     switch (pushState) {
       case 'on':
-        return `<p class="ok"><i class="fas fa-circle-check"></i> Activados en este dispositivo.</p><p>Con cada pedido nuevo te llega un aviso que se repite cada 30 segundos hasta que lo abres, aunque la app esté cerrada (la Mac del bot debe estar encendida).</p><div class="kds-app-actions">${testBtn}<button type="button" class="ghost" data-act="push-off"><i class="fas fa-bell-slash"></i>Apagar</button></div>`;
+        return `<p class="ok"><i class="fas fa-circle-check"></i> Activados en este dispositivo.</p><p>Con cada pedido nuevo te llega un aviso que se repite cada 15 segundos hasta que tocas la notificación o confirmas el pedido, aunque la app esté cerrada (la Mac del bot debe estar encendida).</p><div class="kds-app-actions">${testBtn}<button type="button" class="ghost" data-act="push-off"><i class="fas fa-bell-slash"></i>Apagar</button></div>`;
       case 'denied':
         return '<p class="warn">Los avisos están bloqueados. Actívalos en Ajustes → Notificaciones del navegador o de la app, y vuelve aquí.</p>';
       case 'ios-install':
@@ -447,7 +439,6 @@
     registerSW().then(() => readPushState()).then(refreshAppUi).catch(() => {});
     refreshServerStatus();
     setInterval(refreshServerStatus, 2 * 60 * 1000);
-    setInterval(ackVisibleOrders, 3000);
     openOrderFromHash();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
