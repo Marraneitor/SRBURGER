@@ -6,7 +6,7 @@
  * Versiona el cache incrementando CACHE_VERSION al desplegar cambios.
  */
 
-const CACHE_VERSION = 'sr-v45';
+const CACHE_VERSION = 'sr-v46';
 const STATIC_CACHE  = `${CACHE_VERSION}-static`;
 const IMAGE_CACHE   = `${CACHE_VERSION}-images`;
 
@@ -122,8 +122,8 @@ async function _networkFirst(request, cacheName) {
 }
 
 // ── Avisos push de Control de envíos (los manda services/wa-envios-app.js) ──────
-// El servidor repite el aviso cada 30 s hasta que el pedido tiene `pushAckAt`, que se
-// escribe aquí al tocar la notificación (o en js/sr-envios-app.js al abrir la app).
+// El servidor repite el aviso cada 15 s hasta que el pedido tiene `pushAckAt`, que se
+// escribe aquí al tocar la notificación (y en js/sr-envios-app.js al abrir el pedido desde ella).
 const ORDERS_REST = 'https://firestore.googleapis.com/v1/projects/sr-sra-burger/databases/(default)/documents/orders';
 const WEB_API_KEY = 'AIzaSyCf7-6oLHjpNgU1zr4qdTrOKuXGe1ht2Zs'; // la misma llave web pública de js/firebase-config.js
 
