@@ -162,13 +162,51 @@
     for (const o of (list || []).slice(0, 3)) {
       const num = String(o.orderNumber || '').split('-').pop();
       const name = (o.customer && o.customer.name) || '';
-      reg.showNotification(`Nuevo pedido${num ? ' #' + num : ''}`, {
-        body: [name, Number(o.total) > 0 ? '$' + Number(o.total).toLocaleString('es-MX') : ''].filter(Boolean).join(' · ') || 'Toca para verlo',
+      reg.showNotification('Nuevo pedido', {
+        body: [num ? '#' + num : '', name, Number(o.total) > 0 ? '$' + Number(o.total).toLocaleString('es-MX') : ''].filter(Boolean).join(' · ') || 'Toca para verlo',
         icon: '/img/app/envios-192.png',
         badge: '/img/app/envios-192.png',
         tag: `pedido-${o.id}`,
-        data: { url: `/controldeenvios.html#pedido-${o.id}` },
+        data: { url: `/controldeenvios.html#pedido-${o.id}`, orderId: o.id },
       }).catch(() => {});
+    }
+  }
+
+  /**
+   * La Mac repite el aviso hasta que el pedido tiene pushAckAt. Se marca al ver el pedido en
+   * la app instalada en un celular; una pantalla fija de cocina o PC no apaga los avisos.
+   */
+  const isPhoneApp = () => isStandalone() && (isIOS() || /android/i.test(navigator.userAgent));
+  const acked = new Set();
+  async function ackVisibleOrders() {
+    if (document.hidden || !isPhoneApp() || !window.firebaseOrderManager) return;
+    const list = (typeof orders !== 'undefined' ? orders : [])
+      .filter((o) => String(o.status || '').toLowerCase() === 'pending' && !o.confirmed && !o.pushAckAt && !acked.has(o.id));
+    for (const o of list) {
+      acked.add(o.id);
+      try {
+        await window.firebaseOrderManager.updateOrder(o.id, { pushAckAt: new Date().toISOString() });
+      } catch (_) {
+        acked.delete(o.id); // se reintenta en la siguiente vuelta
+      }
+    }
+    if (!list.length || !swReg) return;
+    const shown = await swReg.getNotifications().catch(() => []);
+    shown.filter((n) => n.data && list.some((o) => o.id === n.data.orderId)).forEach((n) => n.close());
+  }
+  document.addEventListener('visibilitychange', ackVisibleOrders);
+
+  // ── ¿El servidor de la Mac está vivo? (latido en push-config/web cada 5 min) ──
+  const SERVER_FRESH_MS = 12 * 60 * 1000;
+  let serverReady = false;
+  async function refreshServerStatus() {
+    try {
+      const mgr = await waitForPushManager();
+      if (!mgr || typeof mgr.getServerStatus !== 'function') { serverReady = false; return; }
+      const st = await mgr.getServerStatus();
+      serverReady = !!(st.publicKey && st.heartbeatAt && Date.now() - toMs(st.heartbeatAt) < SERVER_FRESH_MS);
+    } catch (_) {
+      serverReady = false;
     }
   }
 
@@ -364,7 +402,7 @@
     const testBtn = '<button type="button" class="ghost" data-act="push-test"><i class="fas fa-bell"></i>Probar aviso</button>';
     switch (pushState) {
       case 'on':
-        return `<p class="ok"><i class="fas fa-circle-check"></i> Activados en este dispositivo.</p><p>Te llega un aviso con cada pedido nuevo, aunque la app esté cerrada (la Mac del bot debe estar encendida).</p><div class="kds-app-actions">${testBtn}<button type="button" class="ghost" data-act="push-off"><i class="fas fa-bell-slash"></i>Apagar</button></div>`;
+        return `<p class="ok"><i class="fas fa-circle-check"></i> Activados en este dispositivo.</p><p>Con cada pedido nuevo te llega un aviso que se repite cada 30 segundos hasta que lo abres, aunque la app esté cerrada (la Mac del bot debe estar encendida).</p><div class="kds-app-actions">${testBtn}<button type="button" class="ghost" data-act="push-off"><i class="fas fa-bell-slash"></i>Apagar</button></div>`;
       case 'denied':
         return '<p class="warn">Los avisos están bloqueados. Actívalos en Ajustes → Notificaciones del navegador o de la app, y vuelve aquí.</p>';
       case 'ios-install':
@@ -396,7 +434,7 @@
           <section class="kds-app-item"><h3><i class="fas fa-mobile-screen-button"></i>Instalar en el celular</h3>${installBlock()}</section>
           <section class="kds-app-item"><h3><i class="fas fa-bell"></i>Avisos de pedidos nuevos</h3>${pushBlock()}</section>
           <section class="kds-app-item"><h3><i class="fab fa-whatsapp"></i>Confirmar sin abrir WhatsApp</h3>
-            <p>Al tocar <b>Confirmar pedido</b>, el mensaje al cliente sale solo desde el número del negocio. Si en 1 minuto no sale (Mac apagada o el cliente no ha escrito en 24 h), la tarjeta te ofrece mandarlo desde WhatsApp.</p>
+            <p>Al tocar <b>Confirmar pedido</b>, el mensaje al cliente sale solo desde el número del negocio. Si la Mac del bot está apagada, se abre WhatsApp como antes. Si no sale (por ejemplo, el cliente no ha escrito en 24 h), la tarjeta te ofrece mandarlo desde WhatsApp.</p>
           </section>
         </div>
       </div>`;
@@ -407,12 +445,15 @@
     injectStyles();
     injectButton();
     registerSW().then(() => readPushState()).then(refreshAppUi).catch(() => {});
+    refreshServerStatus();
+    setInterval(refreshServerStatus, 2 * 60 * 1000);
+    setInterval(ackVisibleOrders, 3000);
     openOrderFromHash();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 
-  window.srEnviosApp = { notifyLocal, enablePush, installApp, openAppSheet };
+  window.srEnviosApp = { notifyLocal, enablePush, installApp, openAppSheet, isServerReady: () => serverReady };
   window.renderConfirmMsgStrip = renderConfirmMsgStrip;
   window.scheduleConfirmMsgCheck = scheduleConfirmMsgCheck;
   window.openConfirmWhatsApp = openConfirmWhatsApp;

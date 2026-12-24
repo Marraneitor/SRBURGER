@@ -1187,7 +1187,7 @@
 
     <!-- Firebase Configuration -->
     <script src="js/sr-wa-tools.js?v=2026-12-19b"></script>
-    <script src="js/sr-envios-app.js?v=2026-12-20a"></script>
+    <script src="js/sr-envios-app.js?v=2026-12-23a"></script>
     <script type="module" src="js/firebase-config.js"></script>
     
     <script>
@@ -3814,7 +3814,8 @@
             const phone = (order.customer && order.customer.phone ? String(order.customer.phone) : '').replace(/\D/g, '');
             // Con Firebase, el mensaje lo manda el servidor de WhatsApp por la API de Meta
             // (services/wa-envios-app.js) sin abrir WhatsApp. Sin Firebase, se abre como antes.
-            if (phone && !window.firebaseOrderManager) {
+            const useWaApi = !!(window.firebaseOrderManager && window.srEnviosApp && window.srEnviosApp.isServerReady());
+            if (phone && !useWaApi) {
                 const whatsappUrl = `https://wa.me/${phone}?text=${message}`;
                 window.open(whatsappUrl, '_blank');
             }
@@ -3822,7 +3823,7 @@
             // Actualizar en Firebase o localStorage
             if (window.firebaseOrderManager) {
                 const confirmPayload = { confirmed: true, confirmedAt: new Date().toISOString(), confirmedSent: true };
-                if (phone || order.waJid) {
+                if (useWaApi && (phone || order.waJid)) {
                     confirmPayload.waConfirmPending = true;
                     confirmPayload.waConfirmRequestedAt = new Date().toISOString();
                     confirmPayload.waConfirmError = null;
