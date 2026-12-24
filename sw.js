@@ -24,6 +24,7 @@ const PRECACHE_URLS = [
   '/js/sr-image-fallback.js',
   '/js/sr-guest-address.js',
   '/js/sr-wa-tools.js',
+  '/js/sr-address.js',
   '/js/sr-envios-app.js',
   '/styles/sr-ui.css',
   '/styles/variables.css',

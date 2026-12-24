@@ -1049,6 +1049,9 @@
         .kds-wa-form button:active { transform: scale(0.96); }
         .kds-wa-form button:focus-visible { outline: 3px solid #fde047; outline-offset: 2px; }
         .kds-wa-help { margin-top: 0.3rem; font-size: 0.7rem; font-weight: 700; color: #fcd34d; }
+        .kds-wa-addr { display: flex; gap: 0.35rem; margin-top: 0.3rem; font-size: 0.72rem; line-height: 1.3; color: #e2e8f0; word-break: break-word; }
+        .kds-wa-addr i { margin-top: 0.15rem; color: #f87171; }
+        .kds-wa-addr b { display: block; font-weight: 700; color: #fde68a; }
         .kds-wa-help i { margin-right: 0.3rem; }
 
         /* Hoja de detalles: abajo en celular, ventana centrada en tablet/PC/TV */
@@ -1186,6 +1189,7 @@
     </div>
 
     <!-- Firebase Configuration -->
+    <script src="js/sr-address.js?v=2026-12-20a"></script>
     <script src="js/sr-wa-tools.js?v=2026-12-19b"></script>
     <script src="js/sr-envios-app.js?v=2026-12-23b"></script>
     <script type="module" src="js/firebase-config.js"></script>
@@ -2504,8 +2508,14 @@
             }
             const feeVal = order.waShippingFee != null ? Number(order.waShippingFee) : '';
             const requested = order.waShippingFee != null;
+            // Para calcular el envío: la dirección que va a Maps y, aparte, entre qué calles dijo el cliente
+            const parts = getAddressParts(order.customer);
+            const addrLine = parts.address
+                ? `<div class="kds-wa-addr"><i class="fas fa-location-dot"></i><span>${escapeHtml(parts.address)}${parts.crossStreets ? `<b>${escapeHtml(parts.crossStreets)}</b>` : ''}</span></div>`
+                : '';
             return `<div class="kds-wa" onclick="event.stopPropagation()">
                 <label for="wa-fee-${id}" class="kds-wa-label"><i class="fab fa-whatsapp"></i>${requested ? `Envío guardado (${money(feeVal)}), el bot lo manda en segundos` : 'Costo de envío para el cliente'}</label>
+                ${addrLine}
                 <div class="kds-wa-form">
                     <span class="kds-wa-prefix">$</span>
                     <input id="wa-fee-${id}" type="number" inputmode="numeric" min="0" step="5" value="${feeVal}" placeholder="60"
@@ -2529,6 +2539,18 @@
                 'cancelado': { text: 'Cancelado', class: 'status-delivered' }
             };
             return statusMap[status] || statusMap['pending'];
+        }
+
+        // Dirección en partes (js/sr-address.js): a Maps solo la calle, el número y la colonia;
+        // las entre calles y las referencias se muestran aparte
+        function getAddressParts(customer) {
+            const c = customer || {};
+            try {
+                if (window.SRAddress) return window.SRAddress.addressParts(c);
+            } catch (e) {
+                console.warn('No se pudo separar la dirección:', e);
+            }
+            return { address: String(c.address || c.direccion || '').trim(), crossStreets: '', references: '' };
         }
 
         function orderHasLocation(order) {
@@ -2607,7 +2629,10 @@
             const deliveryType = getOrderDeliveryType(order);
             const phone = String(customer.phone || '').trim();
             const phoneDigits = phone.replace(/\D/g, '');
-            const reference = String(customer.references || customer.reference || customer.referencias || customer.referencia || '').trim();
+            const addrParts = getAddressParts(customer);
+            const reference = [addrParts.references, String(customer.references || customer.reference || customer.referencias || customer.referencia || '').trim()]
+                .filter(Boolean).join(' · ');
+            const crossStreets = String(addrParts.crossStreets || '').replace(/^entre\s+/i, '');
             const deliveryLabel = deliveryType === 'delivery' ? 'A domicilio' : deliveryType === 'local' ? 'Comer en el local' : 'Recoger en el local';
             const phase = getKdsPhase(order);
             const phaseText = { new: 'Nuevo, sin confirmar', kitchen: 'En cocina', ready: 'Listo', delivering: 'En camino' }[phase];
@@ -2626,7 +2651,8 @@
                         <div class="kds-rows">
                             ${phone ? `<div class="kds-row"><span>Teléfono</span><span>${phoneDigits ? `<a class="kds-link" href="tel:${escapeHtml(phoneDigits)}">${escapeHtml(phone)}</a>` : escapeHtml(phone)}</span></div>` : ''}
                             <div class="kds-row"><span>Entrega</span><span>${deliveryLabel}</span></div>
-                            ${customer.address ? `<div class="kds-address"><i class="fas fa-location-dot mr-1 text-red-400"></i>${escapeHtml(customer.address)}</div>` : ''}
+                            ${addrParts.address ? `<div class="kds-address"><i class="fas fa-location-dot mr-1 text-red-400"></i>${escapeHtml(addrParts.address)}</div>` : ''}
+                            ${crossStreets ? `<div class="kds-row"><span>Entre calles</span><span>${escapeHtml(crossStreets)}</span></div>` : ''}
                             ${reference ? `<div class="kds-row"><span>Referencia</span><span>${escapeHtml(reference)}</span></div>` : ''}
                         </div>
                     </section>
@@ -3056,7 +3082,8 @@
                 const cust = order.customer || order.cliente || {};
                 const custName = String(cust.name || '').trim();
                 const custPhone = String(cust.phone || '').trim();
-                const custAddr = String(cust.address || '').trim();
+                const custParts = getAddressParts(cust);
+                const custAddr = String(custParts.address || '').trim();
                 if (custName && custName.toLowerCase() !== 'consumo local') {
                     custLines.push(`CLIENTE: ${custName}`);
                 }
@@ -3065,6 +3092,8 @@
                 }
                 if (isDelivery && custAddr) {
                     wrap(`DIR: ${custAddr}`, PAPER_CHARS).forEach(l => custLines.push(l));
+                    if (custParts.crossStreets) wrap(`ENTRE: ${custParts.crossStreets.replace(/^entre\s+/i, '')}`, PAPER_CHARS).forEach(l => custLines.push(l));
+                    if (custParts.references) wrap(`REF: ${custParts.references}`, PAPER_CHARS).forEach(l => custLines.push(l));
                 }
                 custLines.push(`ENTREGA: ${entregaLabel}`);
                 custLines.push('');
@@ -3202,9 +3231,12 @@
                 if (customer.name) lines.push(`CLIENTE: ${String(customer.name).trim()}`);
                 if (customer.phone) lines.push(`TEL: ${String(customer.phone).trim()}`);
                 if (customer.address) {
-                    const addr = String(customer.address).replace(/\s+/g, ' ').trim();
+                    const parts = getAddressParts(customer);
+                    const addr = String(parts.address).replace(/\s+/g, ' ').trim();
                     const addrLines = wrap(`DIR: ${addr}`, PAPER_CHARS);
                     addrLines.forEach(a => lines.push(a));
+                    if (parts.crossStreets) wrap(`ENTRE: ${parts.crossStreets.replace(/^entre\s+/i, '')}`, PAPER_CHARS).forEach(a => lines.push(a));
+                    if (parts.references) wrap(`REF: ${parts.references}`, PAPER_CHARS).forEach(a => lines.push(a));
                 }
             } else {
                 if (customer.name) lines.push(`CLIENTE: ${String(customer.name).trim()}`);
@@ -3740,12 +3772,23 @@
             if (!order || !order.customer) return;
 
             const coords = order.customer.coordinates;
+            const parts = getAddressParts(order.customer);
             let destination = '';
 
             if (coords && typeof coords.lat === 'number' && typeof coords.lng === 'number') {
                 destination = `${coords.lat},${coords.lng}`;
-            } else if (order.customer.address) {
-                destination = String(order.customer.address);
+            } else if (parts.address) {
+                // Sin "entre…" ni referencias, que confunden a Maps; con la ciudad si el cliente no la puso
+                let city = 'Minatitlán';
+                let state = 'Veracruz';
+                try {
+                    const a = getRuntimeRestaurantConfig()?.contact?.address;
+                    if (a && a.city) city = String(a.city);
+                    if (a && a.state) state = String(a.state);
+                } catch (_) {}
+                destination = window.SRAddress
+                    ? window.SRAddress.mapsQuery(parts.address, { city, state, crossStreets: parts.crossStreets })
+                    : parts.address;
             } else {
                 showNotification('Este pedido no tiene dirección para mostrar en el mapa', 'error');
                 return;
@@ -3761,7 +3804,7 @@
             const url = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&travelmode=driving`;
 
             window.open(url, '_blank');
-            showNotification('Abriendo la ruta en Google Maps', 'success');
+            showNotification(parts.crossStreets ? `Revise en el mapa que quede así: ${parts.crossStreets}` : 'Abriendo la ruta en Google Maps', 'success');
         }
 
         // Contactar cliente por WhatsApp

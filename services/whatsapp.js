@@ -15,6 +15,7 @@ const CONFIG_FILE     = path.join(__dirname, '..', 'data', 'whatsapp-config.json
 const CHATS_FILE      = path.join(__dirname, '..', 'data', 'wa-chats.json');
 const MENU_IMAGES_DIR = path.join(__dirname, '..', 'data', 'menu-images');
 const MAX_MSGS_PER_CHAT = 200;
+const LATE_MSG_MS = 10 * 60 * 1000; // un mensaje de cliente con más atraso que esto ya no lo contesta el bot
 const BOT_COOLDOWN_MS   = 10 * 60 * 1000; // No repetir auto-respuestas a la misma persona en <10 min
 
 // Modo de conexión:
@@ -748,7 +749,17 @@ class WhatsAppService extends EventEmitter {
       text: text || '',
       imageUrl: imageInfo?.dataUrl || null,
     };
+    // Repetido (Meta reintenta el webhook) o atrasado (la computadora estuvo apagada y Meta entrega
+    // de golpe lo de horas antes): se guarda en el panel pero el bot NO contesta (dic-23: 96 avisos
+    // de "cerrado" repetidos en la madrugada al volver la Mac)
+    const repeated = !!(m.key?.id && chat.messages.some(x => x.id === m.key.id));
+    const lateMs = Date.now() - ts;
     this._pushMessage(chat, msg);
+    if (repeated || lateMs > LATE_MSG_MS) {
+      const tail = String(remoteJid).split('@')[0].slice(-4);
+      console.log(`[WA bot] Sin pasar al bot (${isFromMe ? 'nuestro' : 'cliente'}) …${tail}: ${repeated ? 'mensaje repetido' : `llegó ${Math.round(lateMs / 60000)} min tarde`}`);
+      return;
+    }
 
     // Bot de pedidos (services/wa-order-bot.js). Si está apagado, queda el bot de palabras clave.
     const orderBot = this.getOrderBot();

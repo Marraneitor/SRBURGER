@@ -22,6 +22,8 @@ const ai = require('./wa-ai');
 const edits = require('./wa-order-edits');
 const store = require('./wa-firestore');
 const { loadLiveMenu } = require('./wa-live-menu');
+const addressText = require('../js/sr-address'); // el mismo que usa Control de envíos
+const { OwnerNotices } = require('./wa-owner-notices');
 
 const ROOT = path.join(__dirname, '..');
 const BOT_CONFIG_FILE = path.join(ROOT, 'data', 'wa-order-bot.json');
@@ -62,8 +64,8 @@ const TRANSFER_AGAIN_RE = /\b(repit\w*|reenvi\w*|otra vez|de nuevo|no (?:me )?(?
 // Estados con el pedido ya en Control de envíos: no se olvidan al pasar el chat a una persona
 const AFTER_ORDER_STATES = ['confirm_order', 'ask_payment', 'ask_cash', 'await_receipt'];
 const ORDER_PLACED_STATES = ['awaiting_shipping', ...AFTER_ORDER_STATES, 'done']; // el pedido ya está en Control de envíos
-const CLOSED_MENU_MS = 30 * MIN;      // cerrado: aviso de horario + menú, máximo cada 30 min por chat
-const CLOSED_REMINDER_MS = 2 * MIN;   // cerrado: entre medio, recordatorio corto máximo cada 2 min
+const CLOSED_MENU_MS = 8 * 60 * MIN;  // cerrado: aviso de horario + menú, máximo una vez cada 8 h por chat (Joel dic-23: nada de repetidos)
+const CLOSED_REMINDER_MS = 30 * MIN; // cerrado: entre medio, recordatorio corto máximo cada 30 min
 
 // Horario (igual que js/sr-horario.js). 0 = domingo. [abre, cierra] en minutos.
 const CLOSE_MIN = 21 * 60 + 50;
@@ -79,7 +81,8 @@ function isOpenNow(date = new Date()) {
 }
 
 /** Cuándo se abre la próxima vez, en palabras: "hoy a las 6 PM", "mañana a las 4 PM", "el martes a las 6 PM". */
-function nextOpeningText(date = new Date()) {
+/** `skipToday`: el dueño cerró por hoy, así que hoy ya no cuenta aunque todavía no fuera la hora de abrir. */
+function nextOpeningText(date = new Date(), skipToday = false) {
   const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Mexico_City', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
   const get = t => (parts.find(p => p.type === t) || {}).value;
   const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday'));
@@ -89,11 +92,38 @@ function nextOpeningText(date = new Date()) {
   for (let i = 0; i < 8; i++) {
     const d = (day + i) % 7;
     const sch = SCHEDULE[d];
-    if (!sch || (i === 0 && min >= sch[0])) continue;
+    if (!sch || (i === 0 && (skipToday || min >= sch[0]))) continue;
     const when = i === 0 ? 'hoy' : i === 1 ? 'mañana' : `el ${names[d]}`;
     return `${when} a las ${hourText(sch[0])}`;
   }
   return '';
+}
+
+/** Una apertura ya calculada (ms), en palabras respecto a `date`: "hoy a las 6 PM", "mañana…", "el viernes…". */
+function openingTextAt(ms, date = new Date()) {
+  const fmt = d => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(d); // AAAA-MM-DD
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Mexico_City', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(ms));
+  const get = t => (parts.find(p => p.type === t) || {}).value;
+  const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday'));
+  const h = Number(get('hour')), mm = Number(get('minute'));
+  const names = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+  const days = Math.round((Date.parse(fmt(new Date(ms))) - Date.parse(fmt(date))) / 86400000);
+  const when = days <= 0 ? 'hoy' : days === 1 ? 'mañana' : `el ${names[day]}`;
+  return `${when} a las ${h % 12 || 12}${mm ? ':' + String(mm).padStart(2, '0') : ''} ${h >= 12 ? 'PM' : 'AM'}`;
+}
+
+/** Momento (ms) de la próxima apertura sin contar hoy: hasta ahí dura el "cerrar" del dueño. */
+function nextOpeningAfterToday(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Mexico_City', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+  const get = t => (parts.find(p => p.type === t) || {}).value;
+  const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday'));
+  const min = Number(get('hour')) * 60 + Number(get('minute'));
+  const startOfMinute = date.getTime() - (date.getTime() % 60000);
+  for (let i = 1; i < 8; i++) {
+    const sch = SCHEDULE[(day + i) % 7];
+    if (sch) return startOfMinute + (i * 1440 + sch[0] - min) * 60000;
+  }
+  return startOfMinute + 24 * 60 * 60000;
 }
 
 // Papas mitad gajo y mitad francesas: dónde sí se puede (ver opciones.papas.mitadEn)
@@ -126,6 +156,12 @@ const GENERIC_TYPES = [
   { tipo: 'postre', re: /\b(?:postres?|cheesecakes?|chesscakes?)\b/g },
 ];
 const MAIN_TYPES = ['burger', 'hotdog', 'combo', 'boneles'];
+// Postres: "¿tienen postres?", "un pay de queso", "algo dulce" (no "BBQ dulce": esa es salsa)
+const DESSERT_RE = /\b(?:postre(?:s|cito|citos)?|pastel(?:es|ito|itos)?|pays?|pai(?:es)? de|ch(?:ee?|i)s+e?\s?[ck](?:ei|a|e)?[ck]\w*|brownies?|brownis|flan(?:es)?|helados?|gelatinas?|galletas?|churros?|crepas?|cupcakes?|algo (?:de |para lo )?dulce)\b/;
+// Lo que va antes de la palabra cuando NO lo quiere: "sin postre", "ni postre", "no quiero postre"
+// ("¿no tienen postres?" sí es pregunta)
+const DESSERT_NEG_RE = /(?:\b(?:sin|ni|nada de)|\bno(?! (?:tienen|tiene|tendran|hay|habra|venden|manejan|hacen|preparan|traen)\b)(?:\s+\w+){0,2})\s*$/;
+const NO_DESSERTS = 'Por ahora no tenemos postres 😔';
 // Palabras de una dirección (para no confundir "y una coca" con la dirección)
 const ADDRESS_WORD_RE = /\b(?:calle|av|avenida|col|colonia|fracc\w*|privada|priv|cerrada|andador|callejon|manzana|mz|lote|lt|numero|num|entre|esquina|esq|frente|casa|depto|departamento|edificio|interior|int|cp|referencia|porton|barrio|ejido|carretera|km|blvd|boulevard|bulevar|infonavit|unidad|sector|zona|centro|local|tienda|iglesia|escuela|parque)\b|#/;
 const EDIT_HINT_RE = /\b(?:quita\w*|quite\w*|cambia\w*|cambie\w*|sustitu\w+|ree?mplaz\w+|intercambi\w+|agrega\w*|anade\w*|falt[ao]\w*|mejor|cancela\w*|ya\s+no)\b/;
@@ -283,6 +319,7 @@ class OrderBot {
     this._liveAt = 0;
     this._reloadMenu();
     this._refreshLiveMenu();
+    this.owner = new OwnerNotices(this); // avisos al WhatsApp del dueño (envío pendiente y ticket)
   }
 
   // ── Config ────────────────────────────────────────────────────────────
@@ -513,6 +550,45 @@ class OrderBot {
     if (['burger', 'hotdog'].includes(p.tipo) && tiposPapas.length) txt += `\n🍟 No incluye papas: puede agregarle ${tiposPapas.map(v => v.toLowerCase()).join(' o ')} con cheddar por +${fmt(this._price('papas_burger'))}.`;
     if (!parser.isAvailable(p)) txt = `Por ahora no tenemos *${p.nombre}* 😔`;
     return txt;
+  }
+
+  // ── Postres ────────────────────────────────────────────────────────────
+  /** ¿Hay algún postre a la venta? En el Admin se pueden ocultar todos. */
+  _dessertsAvailable() {
+    return (this.menu.productos || []).some(p => p.tipo === 'postre' && parser.isAvailable(p));
+  }
+
+  /**
+   * "¿Tienen postres?", "un pay de queso", "algo dulce" cuando no hay ningún postre a la venta.
+   * Devuelve null si no habla de postres, si sí hay, si dice que no quiere ("sin postre") o si
+   * nombró uno del menú (ese se avisa como cualquier producto oculto: "Por ahora no tenemos…").
+   * `only`: en el mismo mensaje no pide ni cambia nada más.
+   */
+  _noDessert(st, text, t) {
+    const n = parser.normalize(text);
+    const src = DESSERT_RE.test(t) ? t : n;
+    const m = DESSERT_RE.exec(src);
+    if (!m || this._dessertsAvailable()) return null;
+    if (!/\?/.test(String(text || '')) && DESSERT_NEG_RE.test(src.slice(0, m.index))) return null;
+    const lines = parser.parseOrderText(this.menu, text);
+    if (lines.some(l => this._product(l.key)?.tipo === 'postre')) return null;
+    return { only: !lines.length && !this._looksLikeOrderEdit(st, text, t) };
+  }
+
+  /** Dice que no hay postres y repite lo que se le estaba preguntando. */
+  async _answerNoDessert(chat, st) {
+    switch (st.state) {
+      case 'idle': return this._start(chat, st, '', NO_DESSERTS);
+      case 'ask_name': return this._say(chat, `${NO_DESSERTS}\n¿Me regala su nombre, por favor? 😊`);
+      case 'ask_option': {
+        const line = (st.cart || [])[st.asking?.idx];
+        if (line) return this._say(chat, `${NO_DESSERTS}\n${this._questionFor(line, st.asking.what, st)}`);
+        break;
+      }
+      case 'ask_address': return this._say(chat, `${NO_DESSERTS} ¿Me comparte su ubicación 📍 o su dirección?`);
+      default: break;
+    }
+    return this._say(chat, (st.cart || []).length ? `${NO_DESSERTS} ¿Algo más, o es todo?` : `${NO_DESSERTS} ¿Qué otra cosa se le antoja? 😋`);
   }
 
   /** Preguntas: "¿qué trae la premium?", "¿traen papas?", "¿cuánto cuesta el combo duo?" */
@@ -1737,7 +1813,7 @@ class OrderBot {
       text,
       negocio: this.menu.negocio,
       menuText: this._menuTextForAI(),
-      rulesText: `- ${this._papasRule().replace(/[*🍟]/g, '').replace(/\n/g, '\n- ')}${this._mitadRule() ? `\n- ${this._mitadRule()}` : ''}${this._salsaRule(true) ? `\n- ${this._salsaRule(true)}` : ''}\n- ${this._comboRule().replace(/[*👍]/g, '')} Si lo nuevo cuesta menos, el precio del combo no baja.`,
+      rulesText: `- ${this._papasRule().replace(/[*🍟]/g, '').replace(/\n/g, '\n- ')}${this._mitadRule() ? `\n- ${this._mitadRule()}` : ''}${this._salsaRule(true) ? `\n- ${this._salsaRule(true)}` : ''}\n- ${this._comboRule().replace(/[*👍]/g, '')} Si lo nuevo cuesta menos, el precio del combo no baja.${this._dessertsAvailable() ? '' : '\n- Por ahora no hay postres (ni pay, pastel o cheesecake): si pide o pregunta por uno, dígale amablemente que por ahora no tenemos postres.'}`,
       scheduleText: SCHEDULE_TEXT,
       cartText: cart,
       stateText,
@@ -1966,7 +2042,7 @@ class OrderBot {
     const id = this._newId();
     this.botMsgIds.add(id);
     if (this.botMsgIds.size > 500) this.botMsgIds.delete(this.botMsgIds.values().next().value);
-    await sock.sendMessage(chat.jid, content, { messageId: id });
+    const res = await sock.sendMessage(chat.jid, content, { messageId: id });
     this.wa._pushMessage(chat, {
       id,
       ts: Date.now(),
@@ -1976,6 +2052,7 @@ class OrderBot {
       text: content.text || content.caption || '',
       imageUrl: logExtra.imageUrl || null,
     });
+    return (res && res.key && res.key.id) || id; // con la API oficial, el id que pone Meta (sirve para saber a qué aviso contestan)
   }
   _say(chat, text) { return this._send(chat, { text }); }
 
@@ -2039,6 +2116,8 @@ class OrderBot {
       try { await this._say(chat, '🔄 Listo, olvidé esta conversación (modo prueba). Escriba algo para empezar como cliente nuevo.'); } catch (_) {}
       return true;
     }
+    // El número del dueño es solo de administrador: sus respuestas a los avisos ("60" = costo de envío); nunca pide como cliente
+    if (this.owner.isOwnerChat(chat)) return await this.owner.handleOwnerMessage(chat, m, text);
     if (chat.botPaused) return true;
     this._refreshLiveMenu();
 
@@ -2134,15 +2213,25 @@ class OrderBot {
         }
       }
 
+      // "¿Tienen postres?" sin ninguno a la venta (ocultos en el Admin): se le dice y se sigue
+      let startNote = null;
+      if (['idle', 'ask_name', 'ordering', 'more', 'ask_option'].includes(st.state)) {
+        const postre = this._noDessert(st, text, t);
+        if (postre && postre.only) { await this._answerNoDessert(chat, st); return this._touch(st); }
+        // También pidió otra cosa: el aviso va primero (con el saludo, si apenas empieza)
+        if (postre && st.state === 'idle') startNote = NO_DESSERTS;
+        else if (postre && st.state !== 'ask_name') await this._say(chat, NO_DESSERTS);
+      }
+
       // Preguntas sobre el menú (qué trae, cuánto cuesta, si incluye papas)
       if (['idle', 'ordering', 'more', 'ask_option'].includes(st.state) && await this._maybeAnswer(chat, st, text, t)) {
-        if (st.state === 'idle') await this._start(chat, st, '');
+        if (st.state === 'idle') await this._start(chat, st, '', startNote);
         else if (st.state === 'ask_option' && st.cart[st.asking?.idx]) await this._say(chat, this._questionFor(st.cart[st.asking.idx], st.asking.what, st));
         return this._touch(st);
       }
 
       switch (st.state) {
-        case 'idle': await this._start(chat, st, text); break;
+        case 'idle': await this._start(chat, st, text, startNote); break;
         case 'ask_name': await this._onName(chat, st, text); break;
         case 'ordering': await this._onOrdering(chat, st, text, t); break;
         case 'ask_option': await this._onOption(chat, st, text, t); break;
@@ -2251,27 +2340,51 @@ class OrderBot {
   _touch(st) { st.updatedAt = Date.now(); this.wa._scheduleChatsSave(); return true; }
 
   /** ¿Está cerrado ahora? Con `respetarHorario: false` en la config el bot atiende a cualquier hora. */
-  _closedNow() { return this._config.respetarHorario !== false && !isOpenNow(); }
+  _closedNow() { return this._manualClosed() || (this._config.respetarHorario !== false && !isOpenNow()); }
+
+  /** El dueño mandó "cerrar" desde su número: cerrado hasta la próxima apertura (sin contar hoy). */
+  _manualClosed() {
+    const until = Date.parse(this._config.cerradoHasta || '');
+    return Number.isFinite(until) && Date.now() < until;
+  }
+  /** true: cerrar por hoy; false: volver al horario normal. Se guarda en data/wa-order-bot.json (aguanta reinicios). */
+  setClosedToday(closed) {
+    delete this._config.mensajeCerrado; // un mensaje especial (p. ej. Navidad) solo vale para el cierre en que se puso
+    if (closed) this._config.cerradoHasta = new Date(nextOpeningAfterToday()).toISOString();
+    else delete this._config.cerradoHasta;
+    try {
+      fs.mkdirSync(path.dirname(BOT_CONFIG_FILE), { recursive: true });
+      fs.writeFileSync(BOT_CONFIG_FILE, JSON.stringify(this._config, null, 2));
+    } catch (e) { console.error('[WA bot] No se pudo guardar config:', e.message); }
+    return closed ? openingTextAt(Date.parse(this._config.cerradoHasta)) : nextOpeningText(new Date(), false);
+  }
 
   /**
    * Fuera de horario: aviso con el horario y el menú (máximo cada 30 min por chat) y, entre medio,
    * un recordatorio corto (máximo cada 2 min). `keepState`: no olvida la conversación (pedido ya terminado).
    */
   async _sayClosed(chat, st, now, keepState = false) {
-    const abre = nextOpeningText();
+    const manual = this._manualClosed();
+    // Cerrado a mano: se abre cuando dice `cerradoHasta` (p. ej. todo el 24 de dic hasta el 25 a las 6 PM)
+    const abre = manual ? openingTextAt(Date.parse(this._config.cerradoHasta)) : nextOpeningText(new Date(), false);
+    const sinServicioHoy = manual && !abre.startsWith('hoy'); // el día que reabre dice "estamos cerrados y abrimos hoy"
     try {
       if (!st.closedNoticeAt || now - st.closedNoticeAt > CLOSED_MENU_MS) {
         if (!keepState && !['idle', 'ask_name'].includes(st.state)) this._reset(st); // un carrito a medias no se queda abierto
         st.closedNoticeAt = now;
         st.closedReminderAt = now;
         this.wa._scheduleChatsSave();
-        await this._say(chat, `¡Hola! 😊 Por ahora estamos cerrados${abre ? ` y abrimos ${abre}` : ''}.\nNuestro horario: ${SCHEDULE_TEXT}.\n\nLe comparto el menú para que lo vaya viendo 🍔`);
+        const especial = sinServicioHoy && String(this._config.mensajeCerrado || '').trim(); // texto propio del dueño, p. ej. Navidad
+        const intro = especial ? especial : sinServicioHoy ? `¡Hola! 😊 Por hoy ya no tenemos servicio 🙏${abre ? ` Abrimos ${abre}.` : ''}` : `¡Hola! 😊 Por ahora estamos cerrados${abre ? ` y abrimos ${abre}` : ''}.`;
+        await this._say(chat, `${intro}\nNuestro horario: ${SCHEDULE_TEXT}.\n\nLe comparto el menú para que lo vaya viendo 🍔`);
         await this._sendMenu(chat);
         await this._say(chat, `Para pedir, escríbanos ${abre || 'en nuestro horario'} y con gusto tomamos su pedido 🙌`);
       } else if (!st.closedReminderAt || now - st.closedReminderAt > CLOSED_REMINDER_MS) {
         st.closedReminderAt = now;
         this.wa._scheduleChatsSave();
-        await this._say(chat, `Por ahora estamos cerrados y no podemos tomar pedidos 🙏 Abrimos ${abre || 'en nuestro horario'}. Arriba le dejé el menú.`);
+        const especial = sinServicioHoy && String(this._config.mensajeCerrado || '').trim();
+        if (especial) await this._say(chat, especial);
+        else await this._say(chat, `${sinServicioHoy ? 'Por hoy ya no tenemos servicio' : 'Por ahora estamos cerrados'} y no podemos tomar pedidos 🙏 Abrimos ${abre || 'en nuestro horario'}. Arriba le dejé el menú.`);
       }
     } catch (e) { console.error('[WA bot] Aviso de cerrado:', e.message); }
   }
@@ -2328,10 +2441,11 @@ class OrderBot {
   }
 
   // ── Pasos ─────────────────────────────────────────────────────────────
-  async _start(chat, st, text) {
+  /** @param {string|null} note aviso que va antes de la primera pregunta ("Por ahora no tenemos postres") */
+  async _start(chat, st, text, note = null) {
     st.cart = [];
     st.fails = 0;
-    st.pendingNote = null;
+    st.pendingNote = note || null;
     st.declined = [];
     st.orderNote = null;
     // "una premium sin cebolla, sin papas": lo que dice que NO quiere no se anota
@@ -2349,7 +2463,9 @@ class OrderBot {
 
     if (!st.name) {
       st.state = 'ask_name';
-      await this._say(chat, `¡Hola! 😊 Bienvenido a *${this.menu.negocio}* 🍔\n¿Me regala su nombre?`);
+      // El aviso se da desde el saludo (lo demás de pendingNote se dice al anotar)
+      if (note && st.pendingNote) st.pendingNote = st.pendingNote.split('\n').filter(x => x !== note).join('\n') || null;
+      await this._say(chat, `¡Hola! 😊 Bienvenido a *${this.menu.negocio}* 🍔${note ? `\n${note}` : ''}\n¿Me regala su nombre?`);
       return;
     }
     const first = st.name.split(' ')[0];
@@ -3120,7 +3236,7 @@ class OrderBot {
       return true;
     }
     const intent = this._addressIntent(rest, t);
-    if (!intent && this._isClearAddress(t)) { await this._takeAddress(chat, st, rest.slice(0, 300), null); return true; }
+    if (!intent && this._isClearAddress(t)) { await this._takeAddress(chat, st, (addressText.cleanAddressText(rest) || rest).slice(0, 300), null); return true; }
     if (st.earlyLoc) return false; // ya mandó su ubicación: el pedido se cierra con ella
     if (intent && !['cortesia', 'pregunta', 'espera'].includes(intent)) { await this._answerAtAddress(chat, st, intent); return true; }
     return false;
@@ -3271,8 +3387,10 @@ class OrderBot {
     if (!pending && !places && !this._isClearAddress(t)) return false;
     // Lo escrito se queda; si solo había una ubicación sin nombre, la referencia pasa a ser la dirección
     const current = change || !st.address || (st.address === PIN_ADDRESS && !vague) ? '' : st.address;
-    if (current && current.toLowerCase().includes(detail.toLowerCase())) return true; // ya estaba anotado
-    const address = (current ? `${current} · ${detail}` : detail).slice(0, 300);
+    // Se guarda sin "mi dirección es", "ok gracias," ni saltos de línea
+    const clean = addressText.cleanAddressText(addressText.cleanAddressText(text).replace(ADDRESS_NOISE_LEAD_RE, '')).slice(0, 200) || detail;
+    if (current && current.toLowerCase().includes(clean.toLowerCase())) return true; // ya estaba anotado
+    const address = (current ? `${current} · ${clean}` : clean).slice(0, 300);
     if (!(await this._saveOrderAddress(chat, st, address, change ? null : st.coords, '', change))) return false;
     delete st.pinLabel;
     if (change) delete st.addressChange;
@@ -3296,6 +3414,10 @@ class OrderBot {
     const editable = !ADDRESS_WORD_RE.test(t);
     const toMore = () => { st.state = 'more'; return this._onMore(chat, st, text, parser.fixTypos(this.menu, t)); };
     if (editable) {
+      // "¿Tienen postres?", "y un pay de queso": no hay; se le vuelve a pedir la dirección
+      const postre = !hasDigit ? this._noDessert(st, text, parser.fixTypos(this.menu, t)) : null;
+      if (postre && postre.only) return this._answerNoDessert(chat, st);
+      if (postre) await this._say(chat, NO_DESSERTS);
       // Pregunta del menú a media dirección ("¿la premium trae tocino?"): se contesta como en "¿algo más?"
       st.state = 'more';
       st.lastAsked = null;
@@ -3311,8 +3433,10 @@ class OrderBot {
     if (intent === 'pregunta' && await this._tryAI(chat, st, text)) return;
     if (intent) return this._answerAtAddress(chat, st, intent);
     if (editable && EDIT_HINT_RE.test(t) && !hasDigit && t.length < 40) return toMore();
-    let address = String(text || '').replace(/\s+/g, ' ').trim();
-    const sinCierre = address.replace(ADDRESS_NOISE_LEAD_RE, '').trim(); // "es todo, calle 5 de mayo 123"
+    // Sin "La dirección es:" ni saltos de línea. Las entre calles y referencias se quedan:
+    // Control de envíos las separa para que a Maps solo vaya la calle, el número y la colonia
+    let address = addressText.cleanAddressText(text);
+    const sinCierre = addressText.cleanAddressText(address.replace(ADDRESS_NOISE_LEAD_RE, '')); // "es todo, calle 5 de mayo 123"
     if (sinCierre.length >= 8) address = sinCierre;
     address = address.slice(0, 300);
     if (address.length < 8 || !/[a-zA-ZáéíóúñÁÉÍÓÚÑ]/.test(address)) {
@@ -3343,7 +3467,10 @@ class OrderBot {
     await this._say(chat, `¡Gracias${first ? ', ' + first : ''}! 🙌 ${note ? `${note} ` : ''}En un momento le mando el total con envío 🛵`);
     st.state = 'awaiting_shipping';
     st.orderId = orderId;
+    st.orderAt = Date.now();
     st.lastReminderAt = Date.now();
+    // Aviso al WhatsApp del dueño: "1.- COSTO DE ENVIO PENDIENTE" (contesta el número y sale el total)
+    if (orderId && this._lastOrder && this._lastOrder.id === orderId) await this.owner.notifyShipping(chat, st, orderId, this._lastOrder.order);
     if (!orderId) {
       // Sin Firebase: que lo atienda una persona
       st.humanUntil = Date.now() + 3 * HOUR;
@@ -3492,6 +3619,8 @@ class OrderBot {
     if (st.clienteId) order.clienteId = st.clienteId;
     const id = await store.addDoc('orders', order);
     console.log(`[WA bot] Pedido ${order.orderNumber} creado (${id}) para ${phone10}`);
+    st.orderNumber = order.orderNumber;
+    this._lastOrder = { id, order };
     return id;
   }
 
@@ -3604,6 +3733,8 @@ class OrderBot {
     const web = this.menu.web || 'https://srsburger.com';
     await this._say(chat, `⭐ La próxima vez, si pide por nuestra página gana puntos que se canjean por descuentos: ${web}`);
     st.state = 'done';
+    // Aviso al WhatsApp del dueño: "2.- TICKET DEL CLIENTE" con la ubicación y la forma de pago
+    await this.owner.notifyTicket(chat, st);
   }
 
   /** Tras mandar el total con envío: "¿confirmamos su pedido?" */
