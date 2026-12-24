@@ -10,7 +10,7 @@
  *
  * 2) Notificaciones push: cuando llega un pedido nuevo (status 'pending', sin confirmar)
  *    se manda un aviso Web Push a cada celular que activó notificaciones en la app y se
- *    repite cada 30 s hasta que alguien lo abre (`pushAckAt`) o se confirma el pedido.
+ *    repite cada 15 s hasta que alguien lo abre (`pushAckAt`) o se confirma el pedido.
  *    Las suscripciones viven en Firestore `push_subscriptions`; la llave pública VAPID se
  *    publica en `push-config/web`. La llave privada se queda en data/web-push.json
  *    (no se sube a git). Sin dependencias: VAPID y el cifrado aes128gcm van con `crypto`.
@@ -34,9 +34,10 @@ const SEC = 1000;
 const MIN = 60 * SEC;
 const HOUR = 60 * MIN;
 const FAST_POLL_MS = 6 * SEC;      // de 3 PM a medianoche (hora de México)
+const RING_POLL_MS = 5 * SEC;      // con un aviso repitiéndose, para que salga cada 15 s
 const SLOW_POLL_MS = 90 * SEC;     // el resto del día
 const NEW_ORDER_MAX_AGE_MS = 45 * MIN;
-const REPEAT_PUSH_MS = 30 * SEC;      // cada cuánto se repite el aviso sin abrir
+const REPEAT_PUSH_MS = 15 * SEC;      // cada cuánto se repite el aviso sin abrir
 const REPEAT_MAX_AGE_MS = 60 * MIN;   // tope: deja de repetir una hora después de que entró
 const HEARTBEAT_MS = 5 * MIN;
 const CONFIRM_MAX_AGE_MS = 24 * HOUR;
@@ -241,7 +242,8 @@ class EnviosAppService {
     const loop = async () => {
       await this.tick().catch(e => console.warn('[Envíos app]', e.message));
       const h = mexicoHour();
-      this._timer = setTimeout(loop, h >= 15 || this._ringing ? FAST_POLL_MS : SLOW_POLL_MS);
+      const delay = this._ringing ? RING_POLL_MS : (h >= 15 ? FAST_POLL_MS : SLOW_POLL_MS);
+      this._timer = setTimeout(loop, delay);
       if (this._timer.unref) this._timer.unref();
     };
     this._timer = setTimeout(loop, 3 * SEC);
@@ -329,7 +331,7 @@ class EnviosAppService {
   // 2) Aviso push de pedidos nuevos
   /**
    * El primer aviso sale en cuanto entra el pedido y se repite cada REPEAT_PUSH_MS hasta que
-   * alguien lo abre (`pushAckAt`, lo escriben sw.js al tocar el aviso y la app al abrirse),
+   * alguien lo abre (`pushAckAt`, lo escriben sw.js al tocar el aviso y la app al abrir el pedido desde él),
    * se confirma o deja de estar pendiente. Tope: REPEAT_MAX_AGE_MS desde que entró.
    */
   async _notifyNewOrders() {
@@ -351,7 +353,8 @@ class EnviosAppService {
       const num = String(order.orderNumber || '').split('-').pop();
       const data = {
         title: 'Nuevo pedido',
-        body: [num ? `#${num}` : '', String(order.customer?.name || '').slice(0, 40), total > 0 ? `$${total.toLocaleString('es-MX')}` : '', `${(order.items || []).length} producto(s)`].filter(Boolean).join(' · '),
+        // Empieza con la frase que lee Siri si el iPhone tiene "Anunciar notificaciones"
+        body: ['Ha llegado un pedido', String(order.customer?.name || '').slice(0, 40), total > 0 ? `$${total.toLocaleString('es-MX')}` : '', num ? `#${num}` : ''].filter(Boolean).join(' · '),
         orderId: order.id,
         url: `/controldeenvios.html#pedido-${order.id}`,
       };
