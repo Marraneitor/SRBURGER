@@ -6,7 +6,7 @@
  * Versiona el cache incrementando CACHE_VERSION al desplegar cambios.
  */
 
-const CACHE_VERSION = 'sr-v43';
+const CACHE_VERSION = 'sr-v45';
 const STATIC_CACHE  = `${CACHE_VERSION}-static`;
 const IMAGE_CACHE   = `${CACHE_VERSION}-images`;
 
@@ -121,36 +121,69 @@ async function _networkFirst(request, cacheName) {
 }
 
 // ── Avisos push de Control de envíos (los manda services/wa-envios-app.js) ──────
+// El servidor repite el aviso cada 30 s hasta que el pedido tiene `pushAckAt`, que se
+// escribe aquí al tocar la notificación (o en js/sr-envios-app.js al abrir la app).
+const ORDERS_REST = 'https://firestore.googleapis.com/v1/projects/sr-sra-burger/databases/(default)/documents/orders';
+const WEB_API_KEY = 'AIzaSyCf7-6oLHjpNgU1zr4qdTrOKuXGe1ht2Zs'; // la misma llave web pública de js/firebase-config.js
+
+async function _ackOrder(orderId) {
+  const params = `updateMask.fieldPaths=pushAckAt&currentDocument.exists=true&key=${WEB_API_KEY}`;
+  try {
+    await fetch(`${ORDERS_REST}/${encodeURIComponent(orderId)}?${params}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: { pushAckAt: { timestampValue: new Date().toISOString() } } }),
+    });
+  } catch (_) { /* sin señal: la app lo marca al abrirse */ }
+}
+
+async function _orderNotifications(orderId) {
+  const all = await self.registration.getNotifications();
+  return all.filter((n) => n.data && n.data.orderId === orderId);
+}
+
 self.addEventListener('push', (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch (_) {
     data = { body: event.data ? event.data.text() : '' };
   }
-  const title = data.title || 'Nuevo pedido';
-  event.waitUntil(self.registration.showNotification(title, {
-    body: data.body || 'Toca para verlo',
-    icon: '/img/app/envios-192.png',
-    badge: '/img/app/envios-192.png',
-    tag: data.tag || 'pedido',
-    renotify: true,
-    requireInteraction: true,
-    vibrate: [300, 120, 300, 120, 300],
-    data: { url: data.url || '/controldeenvios.html' },
-  }));
+  const orderId = data.orderId || '';
+  event.waitUntil((async () => {
+    const previous = orderId ? await _orderNotifications(orderId).catch(() => []) : [];
+    // Etiqueta distinta cada vez: el iPhone no vuelve a sonar si solo se reemplaza el aviso
+    await self.registration.showNotification(data.title || 'Nuevo pedido', {
+      body: data.body || 'Toca para verlo',
+      icon: '/img/app/envios-192.png',
+      badge: '/img/app/envios-192.png',
+      tag: orderId ? `pedido-${orderId}-${Date.now()}` : 'pedido',
+      renotify: true,
+      requireInteraction: true,
+      vibrate: [300, 120, 300, 120, 300],
+      data: { url: data.url || '/controldeenvios.html', orderId },
+    });
+    previous.forEach((n) => n.close()); // que no se amontonen
+  })());
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || '/controldeenvios.html';
-  const id = (/#pedido-(.+)$/.exec(url) || [])[1] || '';
-  event.waitUntil((async () => {
+  const { url = '/controldeenvios.html', orderId = '' } = event.notification.data || {};
+  const openApp = async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const open = wins.find((w) => new URL(w.url).pathname === '/controldeenvios.html');
     if (open) {
       await open.focus();
-      if (id) open.postMessage({ type: 'open-order', id: decodeURIComponent(id) });
+      if (orderId) open.postMessage({ type: 'open-order', id: orderId });
       return;
     }
     await self.clients.openWindow(url);
-  })());
+  };
+  const stopRepeating = async () => {
+    if (!orderId) return;
+    await Promise.all([
+      _ackOrder(orderId),
+      _orderNotifications(orderId).then((list) => list.forEach((n) => n.close())).catch(() => {}),
+    ]);
+  };
+  event.waitUntil(Promise.all([openApp(), stopRepeating()]));
 });

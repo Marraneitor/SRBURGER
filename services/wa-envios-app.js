@@ -9,7 +9,8 @@
  *    `waConfirmSentAt` o `waConfirmError` (la página ofrece abrir WhatsApp si falla).
  *
  * 2) Notificaciones push: cuando llega un pedido nuevo (status 'pending', sin confirmar)
- *    se manda un aviso Web Push a cada celular que activó notificaciones en la app.
+ *    se manda un aviso Web Push a cada celular que activó notificaciones en la app y se
+ *    repite cada 30 s hasta que alguien lo abre (`pushAckAt`) o se confirma el pedido.
  *    Las suscripciones viven en Firestore `push_subscriptions`; la llave pública VAPID se
  *    publica en `push-config/web`. La llave privada se queda en data/web-push.json
  *    (no se sube a git). Sin dependencias: VAPID y el cifrado aes128gcm van con `crypto`.
@@ -35,6 +36,8 @@ const HOUR = 60 * MIN;
 const FAST_POLL_MS = 6 * SEC;      // de 3 PM a medianoche (hora de México)
 const SLOW_POLL_MS = 90 * SEC;     // el resto del día
 const NEW_ORDER_MAX_AGE_MS = 45 * MIN;
+const REPEAT_PUSH_MS = 30 * SEC;      // cada cuánto se repite el aviso sin abrir
+const REPEAT_MAX_AGE_MS = 60 * MIN;   // tope: deja de repetir una hora después de que entró
 const HEARTBEAT_MS = 5 * MIN;
 const CONFIRM_MAX_AGE_MS = 24 * HOUR;
 const REQUEST_MAX_AGE_MS = 10 * MIN;   // confirmación vieja (servidor apagado): no mandarla tarde
@@ -163,7 +166,7 @@ function encryptPayload(subscription, payload) {
   return Buffer.concat([salt, rs, Buffer.from([asPublic.length]), asPublic, body]);
 }
 
-async function sendPush(subscription, data, keys) {
+async function sendPush(subscription, data, keys, ttlSeconds = 3600) {
   const body = encryptPayload(subscription, JSON.stringify(data));
   const res = await fetch(subscription.endpoint, {
     method: 'POST',
@@ -171,10 +174,11 @@ async function sendPush(subscription, data, keys) {
       Authorization: vapidAuthHeader(subscription.endpoint, keys),
       'Content-Encoding': 'aes128gcm',
       'Content-Type': 'application/octet-stream',
-      TTL: '3600',
+      TTL: String(ttlSeconds),
       Urgency: 'high',
     },
     body,
+    signal: AbortSignal.timeout(10 * SEC),
   });
   return res.status;
 }
@@ -186,7 +190,8 @@ class EnviosAppService {
     this.keys = null;
     this._timer = null;
     this._busy = false;
-    this._notified = new Set(); // ids de pedidos ya avisados (además de pushNotifiedAt)
+    this._lastPush = new Map(); // pedido → hora del último aviso (para repetirlo)
+    this._ringing = false;      // hay pedidos avisando: revisar seguido aunque sea de mañana
     this._sentIds = new Map();  // id del mensaje de Meta → pedido, para enterarse si falla después
   }
 
@@ -236,7 +241,7 @@ class EnviosAppService {
     const loop = async () => {
       await this.tick().catch(e => console.warn('[Envíos app]', e.message));
       const h = mexicoHour();
-      this._timer = setTimeout(loop, h >= 15 ? FAST_POLL_MS : SLOW_POLL_MS);
+      this._timer = setTimeout(loop, h >= 15 || this._ringing ? FAST_POLL_MS : SLOW_POLL_MS);
       if (this._timer.unref) this._timer.unref();
     };
     this._timer = setTimeout(loop, 3 * SEC);
@@ -322,37 +327,57 @@ class EnviosAppService {
   }
 
   // 2) Aviso push de pedidos nuevos
+  /**
+   * El primer aviso sale en cuanto entra el pedido y se repite cada REPEAT_PUSH_MS hasta que
+   * alguien lo abre (`pushAckAt`, lo escriben sw.js al tocar el aviso y la app al abrirse),
+   * se confirma o deja de estar pendiente. Tope: REPEAT_MAX_AGE_MS desde que entró.
+   */
   async _notifyNewOrders() {
+    const now = Date.now();
     const pending = await queryEq('orders', 'status', 'pending', 30);
-    const fresh = pending.filter(o => !o.confirmed && !o.pushNotifiedAt && !this._notified.has(o.id)
-      && Date.now() - toMillis(o.timestamp) < NEW_ORDER_MAX_AGE_MS);
-    if (!fresh.length) return;
+    const ringing = pending.filter(o => !o.confirmed && !o.pushAckAt
+      && now - toMillis(o.timestamp) < (o.pushNotifiedAt || this._lastPush.has(o.id) ? REPEAT_MAX_AGE_MS : NEW_ORDER_MAX_AGE_MS));
+    this._ringing = ringing.length > 0;
+    const ids = new Set(ringing.map(o => o.id));
+    for (const id of this._lastPush.keys()) if (!ids.has(id)) this._lastPush.delete(id);
+
+    const due = ringing.filter(o => now - (this._lastPush.get(o.id) || 0) >= REPEAT_PUSH_MS);
+    if (!due.length) return;
     const subs = await listCollection('push_subscriptions', 50);
-    for (const order of fresh) {
-      this._notified.add(order.id);
+    for (const order of due) {
+      const first = !order.pushNotifiedAt && !this._lastPush.has(order.id);
+      this._lastPush.set(order.id, now);
       const total = Number(order.total || 0);
-      const fromBot = order.source === 'whatsapp-bot';
+      const num = String(order.orderNumber || '').split('-').pop();
       const data = {
-        title: `Nuevo pedido${order.orderNumber ? ' #' + String(order.orderNumber).split('-').pop() : ''}${fromBot ? ' · WhatsApp' : ''}`,
-        body: [String(order.customer?.name || '').slice(0, 40), total > 0 ? `$${total.toLocaleString('es-MX')}` : '', `${(order.items || []).length} producto(s)`].filter(Boolean).join(' · '),
-        tag: `pedido-${order.id}`,
+        title: 'Nuevo pedido',
+        body: [num ? `#${num}` : '', String(order.customer?.name || '').slice(0, 40), total > 0 ? `$${total.toLocaleString('es-MX')}` : '', `${(order.items || []).length} producto(s)`].filter(Boolean).join(' · '),
+        orderId: order.id,
         url: `/controldeenvios.html#pedido-${order.id}`,
       };
-      let ok = 0;
-      for (const sub of subs) {
-        if (!sub.endpoint || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) continue;
-        try {
-          const status = await sendPush(sub, data, this.keys);
-          if (status === 404 || status === 410) await deleteDoc(`push_subscriptions/${sub.id}`).catch(() => {});
-          else if (status >= 200 && status < 300) ok++;
-          else console.warn(`[Envíos app] Push respondió ${status} (${new URL(sub.endpoint).host})`);
-        } catch (e) {
-          console.warn('[Envíos app] Push falló:', e.message);
-        }
+      // Una repetición que no llegó a tiempo no sirve: que no se junten al volver la señal
+      const ttl = first ? 3600 : REPEAT_PUSH_MS / SEC;
+      const results = await Promise.all(subs.map(sub => this._pushTo(sub, data, ttl)));
+      const ok = results.filter(Boolean).length;
+      if (first) {
+        await store.mergeDoc(`orders/${order.id}`, { pushNotifiedAt: new Date() }).catch(() => {});
+        if (subs.length) console.log(`[Envíos app] Aviso de pedido ${order.orderNumber || order.id} a ${ok}/${subs.length} celular(es)`);
       }
-      await store.mergeDoc(`orders/${order.id}`, { pushNotifiedAt: new Date() }).catch(() => {});
-      if (subs.length) console.log(`[Envíos app] Aviso de pedido ${order.orderNumber || order.id} a ${ok}/${subs.length} celular(es)`);
     }
+  }
+
+  /** Manda un aviso a un celular; borra la suscripción si ya no existe. Devuelve true si salió. */
+  async _pushTo(sub, data, ttl) {
+    if (!sub.endpoint || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) return false;
+    try {
+      const status = await sendPush(sub, data, this.keys, ttl);
+      if (status >= 200 && status < 300) return true;
+      if (status === 404 || status === 410) await deleteDoc(`push_subscriptions/${sub.id}`).catch(() => {});
+      else console.warn(`[Envíos app] Push respondió ${status} (${new URL(sub.endpoint).host})`);
+    } catch (e) {
+      console.warn('[Envíos app] Push falló:', e.message);
+    }
+    return false;
   }
 }
 
